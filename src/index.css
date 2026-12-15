@@ -2,20 +2,87 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  /* Base Modo Claro (60-30-10) */
-  --color-canvas-light: #F8F7F4;
-  --color-surface-light: #FFFFFF;
-  --color-primary: #1E293B;
-  --color-accent: #D97706;
-  --color-accent-dark: #F59E0B;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 
-  /* Base Modo Oscuro */
-  --color-canvas-dark: #121418;
-  --color-surface-dark: #1E293B;
+  /* Paleta moderna (conservando tokens existentes) */
+  --color-canvas-light: #f6f7f9;
+  --color-canvas-dark: #090b10;
+  --color-surface-light: #ffffff;
+  --color-surface-dark: #121620;
+  --color-primary: #0f172a;
+  --color-accent: #f59e0b;
+  --color-accent-dark: #fbbf24;
+}
 
-  /* Codificación Cuerdas SATB */
-  --color-soprano: #E11D48;
-  --color-contralto: #EA580C;
-  --color-tenor: #0D9488;
-  --color-bajo: #4F46E5;
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    background-color: var(--color-canvas-light);
+    color: #0f172a;
+  }
+
+  .dark body {
+    background-color: var(--color-canvas-dark);
+    color: #f1f5f9;
+  }
+}
+
+/* Sliders modernos (quita el aspecto retro del navegador) */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.28);
+}
+
+.dark input[type="range"]::-webkit-slider-runnable-track {
+  background: rgba(148, 163, 184, 0.2);
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  margin-top: -5px;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.45);
+  border: 2px solid #ffffff;
+  transition: transform 0.12s ease;
+}
+
+.dark input[type="range"]::-webkit-slider-thumb {
+  border-color: #121620;
+}
+
+input[type="range"]::-webkit-slider-thumb:hover {
+  transform: scale(1.15);
+}
+
+input[type="range"]::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(148, 163, 184, 0.28);
+}
+
+input[type="range"]::-moz-range-thumb {
+  height: 16px;
+  width: 16px;
+  border-radius: 9999px;
+  background: var(--color-accent);
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.45);
 }
