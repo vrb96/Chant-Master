@@ -9,6 +9,7 @@ import {
   Flame,
   Users,
   BarChart3,
+  Award,
 } from 'lucide-react';
 
 interface DirectorAnalyticsModalProps {
@@ -67,7 +68,6 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
     const cargarAnaliticas = async () => {
       setLoading(true);
 
-      // 1. Traer todos los miembros del coro con su perfil y cuerda
       const { data: miembros } = await supabase
         .from('miembros_coro')
         .select(`
@@ -77,7 +77,6 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         `)
         .eq('coro_id', coroId);
 
-      // 2. Traer progreso y sesiones de esta obra (incluyendo precision_afinacion)
       const { data: progresos } = await supabase
         .from('progreso_usuario_obra')
         .select(`
@@ -137,13 +136,11 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         };
       });
 
-      // Ordenar por tiempo total descendente
       stats.sort(
         (a, b) =>
           b.segundosIndividual + b.segundosEnsamble - (a.segundosIndividual + a.segundosEnsamble)
       );
 
-      // 3. Agrupar resumen por cuerda
       const cuerdaMap = new Map<
         string,
         {
@@ -187,7 +184,6 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         afinacionPromedio: v.conteoAfin > 0 ? Math.round(v.sumaAfin / v.conteoAfin) : null,
       }));
 
-      // 4. Top 4 zonas críticas (compases más repasados en bucle)
       const zonas: ZonaCritica[] = Array.from(zonasMap.entries())
         .map(([rango, v]) => ({
           rango,
@@ -206,19 +202,43 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
     cargarAnaliticas();
   }, [coroId, obra.id]);
 
+  // KPIs globales de la obra
+  const totalMiembros = miembrosStats.length;
+  const totalAprendidas = miembrosStats.filter((m) => m.aprendida).length;
+  const totalSegundosCoro = miembrosStats.reduce(
+    (acc, m) => acc + m.segundosIndividual + m.segundosEnsamble,
+    0
+  );
+  const conAfinacion = miembrosStats.filter((m) => m.afinacionPromedio !== null);
+  const afinacionGlobal =
+    conAfinacion.length > 0
+      ? Math.round(
+          conAfinacion.reduce((acc, m) => acc + (m.afinacionPromedio || 0), 0) /
+            conAfinacion.length
+        )
+      : null;
+
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
-      <div className="w-full max-w-2xl bg-surface-light dark:bg-surface-dark rounded-2xl shadow-xl border border-slate-200 dark:border-slate-800 my-8 overflow-hidden">
-        {/* Cabecera */}
-        <div className="px-6 py-4 bg-primary text-white flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <BarChart3 className="w-5 h-5 text-accent-dark shrink-0" />
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
+      <div className="w-full max-w-2xl bg-surface-light dark:bg-surface-dark rounded-3xl shadow-2xl border border-slate-200/80 dark:border-white/10 my-8 overflow-hidden">
+        {/* Cabecera moderna */}
+        <div className="px-6 py-4 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl bg-accent/15 ring-1 ring-accent/25 text-accent flex items-center justify-center shrink-0">
+              <BarChart3 className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <h2 className="font-bold text-base truncate">Progreso del Coro</h2>
-              <p className="text-xs text-slate-300 truncate">{obra.titulo}</p>
+              <h2 className="font-extrabold text-base tracking-tight truncate">
+                Analíticas de Ensayo
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">{obra.titulo}</p>
             </div>
           </div>
-          <button onClick={onClose} className="p-1.5 rounded-lg hover:bg-white/10 transition">
+          <button
+            onClick={onClose}
+            className="p-2 rounded-xl text-slate-400 hover:bg-slate-100 dark:hover:bg-white/10 hover:text-slate-700 dark:hover:text-slate-200 transition shrink-0"
+            aria-label="Cerrar analíticas"
+          >
             <X className="w-5 h-5" />
           </button>
         </div>
@@ -226,14 +246,45 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         {/* Contenido */}
         <div className="p-5 sm:p-6 max-h-[75vh] overflow-y-auto space-y-6">
           {loading ? (
-            <div className="flex justify-center py-14">
+            <div className="flex justify-center py-16">
               <Loader2 className="w-8 h-8 animate-spin text-accent" />
             </div>
           ) : (
             <>
+              {/* 0. KPIs Globales */}
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" /> Listas
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold font-mono mt-1">
+                    {totalAprendidas}
+                    <span className="text-xs font-medium text-slate-400">/{totalMiembros}</span>
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Clock className="w-3.5 h-3.5 text-accent" /> Tiempo total
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold font-mono mt-1">
+                    {formatMinutos(totalSegundosCoro)}
+                  </p>
+                </div>
+
+                <div className="p-3.5 rounded-2xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/70 dark:border-white/10">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 flex items-center gap-1">
+                    <Award className="w-3.5 h-3.5 text-accent" /> Afinación
+                  </p>
+                  <p className="text-lg sm:text-xl font-extrabold font-mono mt-1">
+                    {afinacionGlobal !== null ? `${afinacionGlobal}%` : '—'}
+                  </p>
+                </div>
+              </div>
+
               {/* 1. Resumen por Cuerda */}
               <section className="space-y-3">
-                <h3 className="text-sm font-bold flex items-center gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-2">
                   <Users className="w-4 h-4 text-accent" /> Avance por cuerda
                 </h3>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -242,28 +293,31 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
                     return (
                       <div
                         key={c.codigo}
-                        className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-canvas-light/60 dark:bg-canvas-dark/60"
+                        className="p-4 rounded-2xl border border-slate-200/80 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02]"
                       >
-                        <div className="flex items-center justify-between mb-2">
+                        <div className="flex items-center justify-between gap-2 mb-2.5">
                           <span
-                            className="px-2 py-0.5 rounded-md text-xs font-bold text-white"
+                            className="px-2.5 py-0.5 rounded-lg text-[11px] font-bold text-white shadow-xs"
                             style={{ backgroundColor: c.color }}
                           >
                             {c.nombre}
                           </span>
-                          <span className="text-xs text-slate-500 dark:text-slate-400">
-                            Prom. {c.minutosPromedio} min
-                            {c.afinacionPromedio !== null && ` · ${c.afinacionPromedio}% afin.`}
+                          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                            {c.minutosPromedio}m prom
+                            {c.afinacionPromedio !== null && ` · ${c.afinacionPromedio}%`}
                           </span>
                         </div>
-                        <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                        <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-white/10 overflow-hidden">
                           <div
                             className="h-full rounded-full transition-all"
                             style={{ width: `${pct}%`, backgroundColor: c.color }}
                           />
                         </div>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1.5">
-                          {c.aprendidas} de {c.total} con línea aprendida ({pct}%)
+                        <p className="text-xs text-slate-500 dark:text-slate-400 mt-2">
+                          <span className="font-mono font-semibold text-slate-700 dark:text-slate-200">
+                            {c.aprendidas}/{c.total}
+                          </span>{' '}
+                          con línea aprendida ({pct}%)
                         </p>
                       </div>
                     );
@@ -271,19 +325,21 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
                 </div>
               </section>
 
-              {/* 2. Zonas Críticas (Compases más repetidos en bucle) */}
+              {/* 2. Zonas Críticas */}
               {zonasCriticas.length > 0 && (
                 <section className="space-y-2.5">
-                  <h3 className="text-sm font-bold flex items-center gap-2">
+                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-2">
                     <Flame className="w-4 h-4 text-accent" /> Zonas más repasadas (Bucles A–B)
                   </h3>
                   <div className="flex flex-wrap gap-2">
                     {zonasCriticas.map((z) => (
                       <div
                         key={z.rango}
-                        className="px-3 py-1.5 rounded-xl bg-accent/10 border border-accent/25 text-xs font-semibold text-accent dark:text-accent-dark"
+                        className="px-3 py-1.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-xs font-semibold text-amber-700 dark:text-amber-300"
                       >
-                        {z.rango} · {z.veces} {z.veces === 1 ? 'sesión' : 'sesiones'} ({z.minutos} min)
+                        <span className="font-mono">{z.rango}</span> · {z.veces}{' '}
+                        {z.veces === 1 ? 'sesión' : 'sesiones'}{' '}
+                        <span className="font-mono opacity-80">({z.minutos}m)</span>
                       </div>
                     ))}
                   </div>
@@ -292,54 +348,58 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
 
               {/* 3. Detalle Individual */}
               <section className="space-y-2.5">
-                <h3 className="text-sm font-bold flex items-center gap-2">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-2">
                   <Clock className="w-4 h-4 text-accent" /> Detalle por integrante
                 </h3>
-                <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+                <div className="divide-y divide-slate-200/80 dark:divide-white/10 border border-slate-200/80 dark:border-white/10 rounded-2xl overflow-hidden">
                   {miembrosStats.map((m) => {
                     const totalSeg = m.segundosIndividual + m.segundosEnsamble;
                     return (
                       <div
                         key={m.miembroId}
-                        className="p-3.5 flex items-center justify-between gap-3 bg-surface-light dark:bg-surface-dark"
+                        className="p-3.5 sm:p-4 flex items-center justify-between gap-3 bg-surface-light dark:bg-surface-dark hover:bg-slate-50/70 dark:hover:bg-white/[0.02] transition"
                       >
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="font-semibold text-sm truncate">{m.nombre}</span>
-                            <span
-                              className="px-1.5 py-0.5 rounded text-[10px] font-bold text-white"
-                              style={{ backgroundColor: m.cuerdaColor }}
-                            >
-                              {m.cuerdaCodigo}
-                            </span>
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div
+                            className="w-9 h-9 rounded-xl flex items-center justify-center font-extrabold text-white text-xs shrink-0"
+                            style={{ backgroundColor: m.cuerdaColor }}
+                            title={m.cuerdaNombre}
+                          >
+                            {m.cuerdaCodigo}
                           </div>
-                          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                            Voz sola: {formatMinutos(m.segundosIndividual)} · Ensamble:{' '}
-                            {formatMinutos(m.segundosEnsamble)}
-                          </p>
-                          {m.afinacionPromedio !== null && (
-                            <span
-                              className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
-                                m.afinacionPromedio >= 80
-                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                                  : m.afinacionPromedio >= 55
-                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
-                                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
-                              }`}
-                            >
-                              Afinación prom: {m.afinacionPromedio}%
-                            </span>
-                          )}
+
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-bold text-sm truncate">{m.nombre}</span>
+                              {m.afinacionPromedio !== null && (
+                                <span
+                                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold font-mono ${
+                                    m.afinacionPromedio >= 80
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/25'
+                                      : m.afinacionPromedio >= 55
+                                      ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/25'
+                                      : 'bg-rose-500/15 text-rose-600 dark:text-rose-400 ring-1 ring-rose-500/25'
+                                  }`}
+                                >
+                                  {m.afinacionPromedio}% afin.
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 mt-0.5">
+                              Sola: {formatMinutos(m.segundosIndividual)} · Ensamble:{' '}
+                              {formatMinutos(m.segundosEnsamble)}
+                            </p>
+                          </div>
                         </div>
 
                         <div className="text-right shrink-0">
                           {m.aprendida ? (
-                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
-                              <CheckCircle2 className="w-3.5 h-3.5" /> Aprendida
+                            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 ring-1 ring-emerald-500/25">
+                              <CheckCircle2 className="w-3.5 h-3.5" /> Lista
                             </span>
                           ) : (
-                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">
-                              {totalSeg > 0 ? `Total: ${formatMinutos(totalSeg)}` : 'Sin actividad'}
+                            <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
+                              {totalSeg > 0 ? formatMinutos(totalSeg) : 'Sin actividad'}
                             </span>
                           )}
                         </div>

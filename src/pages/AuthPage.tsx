@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { z } from 'zod';
 import { supabase } from '../lib/supabase';
 import { useTheme } from '../context/ThemeContext';
-import { Music, Sun, Moon, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Music, Sun, Moon, Eye, EyeOff, Loader2, ArrowRight } from 'lucide-react';
 
 const loginSchema = z.object({
   email: z.string().email('Ingresa un correo válido'),
@@ -46,14 +46,18 @@ export const AuthPage: React.FC = () => {
           },
         });
         if (error) throw error;
-        setInfoMsg('Cuenta creada. Si Supabase solicita confirmación, revisa tu correo; si no, inicia sesión.');
+        setInfoMsg(
+          'Cuenta creada. Si Supabase solicita confirmación, revisa tu correo; si no, ya puedes iniciar sesión.'
+        );
         setIsLogin(true);
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof z.ZodError) {
-        setErrorMsg(err.issues[0].message);
+        setErrorMsg(err.issues[0]?.message || 'Verifica los datos ingresados.');
+      } else if (err instanceof Error) {
+        setErrorMsg(err.message);
       } else {
-        setErrorMsg(err.message || 'Ocurrió un error al autenticar');
+        setErrorMsg('Ocurrió un error al autenticar.');
       }
     } finally {
       setLoading(false);
@@ -67,6 +71,7 @@ export const AuthPage: React.FC = () => {
     }
     setLoading(true);
     setErrorMsg(null);
+    setInfoMsg(null);
     const { error } = await supabase.auth.resetPasswordForEmail(email);
     setLoading(false);
     if (error) setErrorMsg(error.message);
@@ -74,48 +79,66 @@ export const AuthPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex flex-col justify-center items-center px-4 bg-canvas-light dark:bg-canvas-dark text-slate-900 dark:text-slate-100 transition-colors">
+    <div className="relative min-h-screen flex flex-col justify-center items-center px-4 py-10 bg-canvas-light dark:bg-canvas-dark text-slate-900 dark:text-slate-100 transition-colors overflow-hidden">
+      {/* Resplandor ambiental sutil */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-32 left-1/2 -translate-x-1/2 w-[520px] h-[320px] rounded-full bg-amber-500/15 dark:bg-amber-500/10 blur-3xl"
+      />
+
       {/* Botón rápido de tema */}
       <button
         onClick={() => setTheme(resolvedTheme === 'dark' ? 'light' : 'dark')}
-        className="fixed top-4 right-4 p-2.5 rounded-full bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-700 shadow-sm"
+        className="fixed top-4 right-4 z-20 p-2.5 rounded-xl bg-surface-light/80 dark:bg-surface-dark/80 backdrop-blur-md border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-accent/50 shadow-sm transition"
         aria-label="Cambiar tema"
+        title="Cambiar tema"
       >
-        {resolvedTheme === 'dark' ? <Sun className="w-5 h-5 text-accent-dark" /> : <Moon className="w-5 h-5 text-primary" />}
+        {resolvedTheme === 'dark' ? (
+          <Sun className="w-4 h-4 text-accent" />
+        ) : (
+          <Moon className="w-4 h-4" />
+        )}
       </button>
 
-      <div className="w-full max-w-md bg-surface-light dark:bg-surface-dark rounded-2xl shadow-lg border border-slate-200/80 dark:border-slate-800 p-6 sm:p-8">
-        {/* Encabezado */}
+      {/* Tarjeta principal */}
+      <div className="relative z-10 w-full max-w-md bg-surface-light dark:bg-surface-dark rounded-3xl shadow-2xl shadow-slate-900/10 dark:shadow-black/50 border border-slate-200/80 dark:border-white/10 p-6 sm:p-8">
+        {/* Marca */}
         <div className="flex flex-col items-center text-center mb-6">
-          <div className="w-14 h-14 rounded-2xl bg-primary flex items-center justify-center mb-3 shadow-md">
-            <Music className="w-8 h-8 text-accent-dark" />
+          <div className="w-14 h-14 rounded-2xl bg-accent/15 ring-1 ring-accent/30 flex items-center justify-center mb-3.5 shadow-sm">
+            <Music className="w-7 h-7 text-accent" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">Chant Master</h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
-            Tu sala de ensayo coral multipista
+          <h1 className="text-2xl font-extrabold tracking-tight">Chant Master</h1>
+          <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">
+            Ensayo coral multipista y entrenador de afinación
           </p>
         </div>
 
-        {/* Selector Iniciar Sesión / Crear Cuenta */}
-        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800/80 rounded-xl mb-6">
+        {/* Selector segmentado */}
+        <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-white/5 border border-slate-200/60 dark:border-white/5 rounded-xl mb-6">
           <button
             type="button"
-            onClick={() => { setIsLogin(true); setErrorMsg(null); }}
-            className={`py-2 text-sm font-semibold rounded-lg transition ${
+            onClick={() => {
+              setIsLogin(true);
+              setErrorMsg(null);
+            }}
+            className={`py-2 text-xs font-bold rounded-lg transition ${
               isLogin
-                ? 'bg-surface-light dark:bg-surface-dark text-accent dark:text-accent-dark shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
+                ? 'bg-surface-light dark:bg-surface-dark text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             Iniciar Sesión
           </button>
           <button
             type="button"
-            onClick={() => { setIsLogin(false); setErrorMsg(null); }}
-            className={`py-2 text-sm font-semibold rounded-lg transition ${
+            onClick={() => {
+              setIsLogin(false);
+              setErrorMsg(null);
+            }}
+            className={`py-2 text-xs font-bold rounded-lg transition ${
               !isLogin
-                ? 'bg-surface-light dark:bg-surface-dark text-accent dark:text-accent-dark shadow-sm'
-                : 'text-slate-600 dark:text-slate-400'
+                ? 'bg-surface-light dark:bg-surface-dark text-slate-900 dark:text-white shadow-xs'
+                : 'text-slate-500 dark:text-slate-400 hover:text-slate-800 dark:hover:text-slate-200'
             }`}
           >
             Crear Cuenta
@@ -123,13 +146,13 @@ export const AuthPage: React.FC = () => {
         </div>
 
         {errorMsg && (
-          <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-600 dark:text-rose-400 text-sm">
+          <div className="mb-4 p-3 rounded-xl bg-rose-500/10 border border-rose-500/20 text-rose-600 dark:text-rose-400 text-xs font-medium">
             {errorMsg}
           </div>
         )}
 
         {infoMsg && (
-          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 text-sm">
+          <div className="mb-4 p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/20 text-emerald-700 dark:text-emerald-400 text-xs font-medium">
             {infoMsg}
           </div>
         )}
@@ -137,67 +160,79 @@ export const AuthPage: React.FC = () => {
         <form onSubmit={handleSubmit} className="space-y-4">
           {!isLogin && (
             <div>
-              <label className="block text-sm font-medium mb-1">Nombre completo</label>
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                Nombre completo
+              </label>
               <input
                 type="text"
                 value={nombreCompleto}
                 onChange={(e) => setNombreCompleto(e.target.value)}
                 placeholder="Ej. Carlos Mendoza"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent focus:outline-none focus:ring-2 focus:ring-accent"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent transition"
               />
             </div>
           )}
 
           <div>
-            <label className="block text-sm font-medium mb-1">Correo electrónico</label>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+              Correo electrónico
+            </label>
             <input
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="cantor@correo.com"
-              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent focus:outline-none focus:ring-2 focus:ring-accent"
+              className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent transition"
             />
           </div>
 
           <div>
-            <label className="block text-sm font-medium mb-1">Contraseña</label>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                Contraseña
+              </label>
+              {isLogin && (
+                <button
+                  type="button"
+                  onClick={handleResetPassword}
+                  className="text-[11px] font-semibold text-amber-600 dark:text-amber-400 hover:underline"
+                >
+                  ¿La olvidaste?
+                </button>
+              )}
+            </div>
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="••••••••"
-                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-transparent focus:outline-none focus:ring-2 focus:ring-accent pr-10"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-accent pr-10 transition"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                aria-label="Mostrar u ocultar contraseña"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
             </div>
           </div>
 
-          {isLogin && (
-            <div className="flex justify-end">
-              <button
-                type="button"
-                onClick={handleResetPassword}
-                className="text-xs text-accent dark:text-accent-dark hover:underline"
-              >
-                ¿Olvidaste tu contraseña?
-              </button>
-            </div>
-          )}
-
           <button
             type="submit"
             disabled={loading}
-            className="w-full py-3 rounded-xl bg-accent hover:bg-amber-600 text-white font-semibold shadow-md transition flex items-center justify-center gap-2 disabled:opacity-60"
+            className="w-full py-3 rounded-xl bg-accent hover:bg-amber-400 text-slate-950 text-sm font-bold shadow-md shadow-amber-500/20 transition flex items-center justify-center gap-2 disabled:opacity-60 mt-2"
           >
-            {loading && <Loader2 className="w-4 h-4 animate-spin" />}
-            {isLogin ? 'Entrar a Chant Master' : 'Registrarme'}
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <>
+                {isLogin ? 'Entrar a Chant Master' : 'Crear mi cuenta'}
+                <ArrowRight className="w-4 h-4" />
+              </>
+            )}
           </button>
         </form>
       </div>
