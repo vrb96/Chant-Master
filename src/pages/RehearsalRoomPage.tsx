@@ -82,6 +82,9 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     totalSamples: number;
   } | null>(null);
 
+  const [guideWithHeadphones, setGuideWithHeadphones] = useState(false);
+  const [toleranceCents, setToleranceCents] = useState<55 | 40 | 25>(40);
+
   const pitchDetectorRef = useRef<VocalPitchDetector | null>(null);
   const pitchTimerRef = useRef<number | null>(null);
   const currentBeatRef = useRef<number>(0);
@@ -246,6 +249,33 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     }
   };
 
+  const registrarSesionAfinacion = async (
+    accuracy: number,
+    startMeasure: number,
+    endMeasure: number,
+    segundos: number
+  ) => {
+    const { data: progreso } = await supabase
+      .from('progreso_usuario_obra')
+      .upsert(
+        { miembro_id: membresia.id, obra_id: obra.id, ultimo_acceso: new Date().toISOString() },
+        { onConflict: 'miembro_id,obra_id' }
+      )
+      .select('id')
+      .single();
+
+    if (progreso) {
+      await supabase.from('sesiones_ensayo').insert({
+        progreso_id: progreso.id,
+        modo: studyMode,
+        segundos_activos: Math.max(1, Math.round(segundos)),
+        compas_inicio: startMeasure,
+        compas_fin: endMeasure,
+        precision_afinacion: accuracy,
+      });
+    }
+  };
+
   const handleTogglePlay = () => {
     if (!engineRef.current) return;
     if (isPlaying) {
@@ -369,7 +399,6 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     const endBound = score.measureBounds[endM - 1];
     if (!startBound || !endBound) return;
 
-    // 1. Pedir permiso de micrófono desde el clic del usuario
     try {
       const detector = new VocalPitchDetector();
       await detector.start();
@@ -379,7 +408,6 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
       return;
     }
 
-    // 2. Fase ESCUCHA: reproducir solo el fragmento con la voz guía activa
     setCoachPhase('listening');
     engineRef.current.pause();
     engineRef.current.setLoop(null, null);
@@ -388,32 +416,53 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
       engineRef.current!.setPartVolume(p.id, p.id === activePartId ? 1.0 : 0.0);
     });
 
+    const useGuide = guideWithHeadphones;
+    const currentTolerance = toleranceCents;
+
     engineRef.current.seek(startBound.startBeat);
     engineRef.current.setStopAtBeat(endBound.endBeat, () => {
-      // Al terminar de escuchar, arranca automáticamente el turno de cantar
-      iniciarTurnoCanto(startBound.startBeat, endBound.endBeat);
+      iniciarTurnoCanto(
+        startBound.startBeat,
+        endBound.endBeat,
+        startM,
+        endM,
+        useGuide,
+        currentTolerance
+      );
     });
 
     setIsPlaying(true);
     engineRef.current.play(false);
   };
 
-  const iniciarTurnoCanto = (startBeat: number, endBeat: number) => {
+  const iniciarTurnoCanto = (
+    startBeat: number,
+    endBeat: number,
+    startM: number,
+    endM: number,
+    useGuide: boolean,
+    currentTolerance: number
+  ) => {
     if (!score || !engineRef.current) return;
     setCoachPhase('singing');
     setPitchTrail([]);
     coachStatsRef.current = { ok: 0, total: 0, measureErrors: new Map() };
+    const singingStartedAt = Date.now();
 
-    // Silenciar la melodía guía para que no se meta al micrófono (y el alumno cante de memoria)
+    // Si activó "Guía (audífonos)", deja un acompañamiento muy suave; si no, silencia todo
     score.parts.forEach((p) => {
-      engineRef.current!.setPartVolume(p.id, 0.0);
+      let vol = 0.0;
+      if (useGuide) {
+        if (p.id === activePartId) vol = 0.2;
+        else if (studyMode === 'ensamble') vol = 0.3;
+      }
+      engineRef.current!.setPartVolume(p.id, vol);
     });
 
     const activePart = score.parts.find((p) => p.id === activePartId);
 
     engineRef.current.seek(startBeat);
     engineRef.current.setStopAtBeat(endBeat, () => {
-      // Finalizar evaluación
       if (pitchTimerRef.current !== null) {
         clearInterval(pitchTimerRef.current);
         pitchTimerRef.current = null;
@@ -442,13 +491,17 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
 
       setCoachResult({ accuracy, worstMeasure, totalSamples: total });
       setCoachPhase('result');
+
+      // Guardar resultado en Supabase si hubo canto detectado
+      if (total > 0) {
+        const elapsedSec = (Date.now() - singingStartedAt) / 1000;
+        registrarSesionAfinacion(accuracy, startM, endM, elapsedSec);
+      }
     });
 
     setIsPlaying(true);
-    // Conteo previo de 4 tiempos antes de empezar a cantar
     engineRef.current.play(true);
 
-    // Muestreo de afinación cada 50ms
     if (pitchTimerRef.current !== null) clearInterval(pitchTimerRef.current);
     pitchTimerRef.current = window.setInterval(() => {
       const sample = pitchDetectorRef.current?.getCurrentPitch();
@@ -467,8 +520,7 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
 
       if (targetNote) {
         centsDiff = Math.round((sample.midi - targetNote.midi) * 100);
-        // Tolerancia realista para ensayo coral: ±40 cents
-        if (Math.abs(centsDiff) <= 40) {
+        if (Math.abs(centsDiff) <= currentTolerance) {
           status = 'ok';
           coachStatsRef.current.ok += 1;
         } else {
@@ -682,6 +734,47 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                     <Mic className="w-4 h-4" /> Escucha y Repite
                   </button>
                 )}
+              </div>
+
+              {/* Opciones del entrenador: Guía con audífonos + Nivel de exigencia */}
+              <div className="pt-2.5 border-t border-slate-200/80 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <button
+                  type="button"
+                  disabled={coachPhase === 'listening' || coachPhase === 'singing'}
+                  onClick={() => setGuideWithHeadphones(!guideWithHeadphones)}
+                  className={`px-2.5 py-1 rounded-lg border font-semibold flex items-center gap-1.5 transition disabled:opacity-50 ${
+                    guideWithHeadphones
+                      ? 'border-accent bg-accent/10 text-accent dark:text-accent-dark'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                  }`}
+                  title="Deja la voz guía muy bajita mientras cantas (recomendado solo con audífonos)"
+                >
+                  <Headphones className="w-3.5 h-3.5" />
+                  Guía bajita (audífonos): {guideWithHeadphones ? 'ON' : 'OFF'}
+                </button>
+
+                <div className="flex items-center gap-1">
+                  <span className="text-slate-500 mr-1">Exigencia:</span>
+                  {[
+                    { label: 'Relajado', val: 55 as const },
+                    { label: 'Coral', val: 40 as const },
+                    { label: 'Estricto', val: 25 as const },
+                  ].map((opt) => (
+                    <button
+                      key={opt.val}
+                      type="button"
+                      disabled={coachPhase === 'listening' || coachPhase === 'singing'}
+                      onClick={() => setToleranceCents(opt.val)}
+                      className={`px-2 py-1 rounded-md font-semibold transition disabled:opacity-50 ${
+                        toleranceCents === opt.val
+                          ? 'bg-primary text-white dark:bg-accent'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
               </div>
 
               {micError && (

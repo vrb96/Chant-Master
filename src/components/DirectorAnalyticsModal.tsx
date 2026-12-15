@@ -27,6 +27,7 @@ interface MiembroStat {
   segundosIndividual: number;
   segundosEnsamble: number;
   ultimoAcceso: string | null;
+  afinacionPromedio: number | null;
 }
 
 interface CuerdaResumen {
@@ -36,6 +37,7 @@ interface CuerdaResumen {
   total: number;
   aprendidas: number;
   minutosPromedio: number;
+  afinacionPromedio: number | null;
 }
 
 interface ZonaCritica {
@@ -75,7 +77,7 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         `)
         .eq('coro_id', coroId);
 
-      // 2. Traer progreso y sesiones de esta obra
+      // 2. Traer progreso y sesiones de esta obra (incluyendo precision_afinacion)
       const { data: progresos } = await supabase
         .from('progreso_usuario_obra')
         .select(`
@@ -83,7 +85,7 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
           miembro_id,
           linea_aprendida,
           ultimo_acceso,
-          sesiones:sesiones_ensayo ( modo, segundos_activos, compas_inicio, compas_fin )
+          sesiones:sesiones_ensayo ( modo, segundos_activos, compas_inicio, compas_fin, precision_afinacion )
         `)
         .eq('obra_id', obra.id);
 
@@ -96,11 +98,18 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         const prog = progresoMap.get(m.id);
         let segInd = 0;
         let segEns = 0;
+        let sumaAfinacion = 0;
+        let conteoAfinacion = 0;
 
         if (prog?.sesiones) {
           for (const s of prog.sesiones) {
             if (s.modo === 'individual') segInd += s.segundos_activos;
             else segEns += s.segundos_activos;
+
+            if (typeof s.precision_afinacion === 'number') {
+              sumaAfinacion += s.precision_afinacion;
+              conteoAfinacion += 1;
+            }
 
             if (s.compas_inicio && s.compas_fin) {
               const key = `Compases ${s.compas_inicio}–${s.compas_fin}`;
@@ -123,6 +132,8 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
           segundosIndividual: segInd,
           segundosEnsamble: segEns,
           ultimoAcceso: prog?.ultimo_acceso || null,
+          afinacionPromedio:
+            conteoAfinacion > 0 ? Math.round(sumaAfinacion / conteoAfinacion) : null,
         };
       });
 
@@ -133,7 +144,19 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
       );
 
       // 3. Agrupar resumen por cuerda
-      const cuerdaMap = new Map<string, { nombre: string; color: string; total: number; aprendidas: number; segTotal: number }>();
+      const cuerdaMap = new Map<
+        string,
+        {
+          nombre: string;
+          color: string;
+          total: number;
+          aprendidas: number;
+          segTotal: number;
+          sumaAfin: number;
+          conteoAfin: number;
+        }
+      >();
+
       for (const st of stats) {
         const prev = cuerdaMap.get(st.cuerdaCodigo) || {
           nombre: st.cuerdaNombre,
@@ -141,10 +164,16 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
           total: 0,
           aprendidas: 0,
           segTotal: 0,
+          sumaAfin: 0,
+          conteoAfin: 0,
         };
         prev.total += 1;
         if (st.aprendida) prev.aprendidas += 1;
         prev.segTotal += st.segundosIndividual + st.segundosEnsamble;
+        if (st.afinacionPromedio !== null) {
+          prev.sumaAfin += st.afinacionPromedio;
+          prev.conteoAfin += 1;
+        }
         cuerdaMap.set(st.cuerdaCodigo, prev);
       }
 
@@ -155,6 +184,7 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
         total: v.total,
         aprendidas: v.aprendidas,
         minutosPromedio: v.total > 0 ? Math.round(v.segTotal / v.total / 60) : 0,
+        afinacionPromedio: v.conteoAfin > 0 ? Math.round(v.sumaAfin / v.conteoAfin) : null,
       }));
 
       // 4. Top 4 zonas críticas (compases más repasados en bucle)
@@ -223,6 +253,7 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
                           </span>
                           <span className="text-xs text-slate-500 dark:text-slate-400">
                             Prom. {c.minutosPromedio} min
+                            {c.afinacionPromedio !== null && ` · ${c.afinacionPromedio}% afin.`}
                           </span>
                         </div>
                         <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -286,6 +317,19 @@ export const DirectorAnalyticsModal: React.FC<DirectorAnalyticsModalProps> = ({
                             Voz sola: {formatMinutos(m.segundosIndividual)} · Ensamble:{' '}
                             {formatMinutos(m.segundosEnsamble)}
                           </p>
+                          {m.afinacionPromedio !== null && (
+                            <span
+                              className={`inline-block mt-1 px-2 py-0.5 rounded-md text-[11px] font-bold ${
+                                m.afinacionPromedio >= 80
+                                  ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                                  : m.afinacionPromedio >= 55
+                                  ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                                  : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              Afinación prom: {m.afinacionPromedio}%
+                            </span>
+                          )}
                         </div>
 
                         <div className="text-right shrink-0">
