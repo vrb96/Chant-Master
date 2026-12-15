@@ -1,21 +1,44 @@
 import React, { useEffect, useRef } from 'react';
 import type { ParsedPart } from '../lib/musicxmlParser';
 
+export type PitchStatus = 'ok' | 'high' | 'low' | 'neutral';
+
+export interface PitchPoint {
+  beat: number;
+  midi: number;
+  status: PitchStatus;
+}
+
+export interface LivePitchFeedback {
+  midi: number;
+  status: PitchStatus;
+  centsDiff: number;
+}
+
 interface PianoRollViewProps {
   parts: ParsedPart[];
   activePartId: string;
   mode: 'individual' | 'ensamble';
   currentBeat: number;
   isDark: boolean;
+  pitchTrail?: PitchPoint[];
+  livePitch?: LivePitchFeedback | null;
 }
 
 const NOTE_NAMES = ['Do', 'Do#', 'Re', 'Mib', 'Mi', 'Fa', 'Fa#', 'Sol', 'Sol#', 'La', 'Sib', 'Si'];
 const ACCIDENTAL_STEPS = new Set([1, 3, 6, 8, 10]);
 
 function midiToLabel(midi: number): string {
-  const step = ((midi % 12) + 12) % 12;
-  const octave = Math.floor(midi / 12) - 1;
+  const rounded = Math.round(midi);
+  const step = ((rounded % 12) + 12) % 12;
+  const octave = Math.floor(rounded / 12) - 1;
   return `${NOTE_NAMES[step]}${octave}`;
+}
+
+function statusToColor(status: PitchStatus): string {
+  if (status === 'ok') return '#10B981'; // Verde esmeralda (Afinado)
+  if (status === 'high' || status === 'low') return '#EF4444'; // Rojo (Desafinado)
+  return '#94A3B8'; // Gris (Cantando en silencio)
 }
 
 export const PianoRollView: React.FC<PianoRollViewProps> = ({
@@ -24,6 +47,8 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
   mode,
   currentBeat,
   isDark,
+  pitchTrail = [],
+  livePitch = null,
 }) => {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -40,14 +65,14 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
     canvas.height = height * dpr;
     ctx.scale(dpr, dpr);
 
-    const gutterWidth = 64; // Ancho de la columna izquierda de notas
+    const gutterWidth = 64;
     const contentWidth = width - gutterWidth;
 
     // 1. Fondo general
     ctx.fillStyle = isDark ? '#121418' : '#F8F7F4';
     ctx.fillRect(0, 0, width, height);
 
-    // 2. Calcular rango vertical (MIDI min/max) de las voces visibles
+    // 2. Rango vertical MIDI
     const visibleParts = mode === 'individual' ? parts.filter((p) => p.id === activePartId) : parts;
     let minMidi = 127;
     let maxMidi = 0;
@@ -78,7 +103,6 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       return padY + idxFromTop * rowHeight + rowHeight / 2;
     };
 
-    // Detectar qué nota(s) de la voz principal están sonando en este instante
     const primaryPart = parts.find((p) => p.id === activePartId);
     const activeMidis = new Set<number>();
     let activeNoteInfo: { midi: number; lyric?: string } | null = null;
@@ -92,13 +116,13 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       }
     }
 
-    // 3. Zona desplazable (recortada a la derecha de la columna de notas)
+    // 3. Zona desplazable recortada
     ctx.save();
     ctx.beginPath();
     ctx.rect(gutterWidth, 0, contentWidth, height);
     ctx.clip();
 
-    // Carriles horizontales por semitono
+    // Carriles horizontales
     for (let m = minMidi; m <= maxMidi; m++) {
       const step = ((m % 12) + 12) % 12;
       const yTop = midiToCenterY(m) - rowHeight / 2;
@@ -113,7 +137,6 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
         ctx.fillRect(gutterWidth, yTop, contentWidth, rowHeight);
       }
 
-      // Línea divisoria sutil en cada Do (octava)
       if (step === 0) {
         ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)';
         ctx.lineWidth = 1;
@@ -124,7 +147,7 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       }
     }
 
-    // Rejilla vertical de tiempos (beats)
+    // Rejilla vertical de tiempos
     ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.06)' : 'rgba(15,23,42,0.07)';
     ctx.lineWidth = 1;
     const startGridBeat = Math.max(0, Math.floor(currentBeat - (playheadX - gutterWidth) / pixelsPerBeat));
@@ -138,7 +161,7 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       ctx.stroke();
     }
 
-    // Dibujar barras de notas (acompañamiento primero, voz principal encima)
+    // Barras de notas
     const orderedParts = [...visibleParts].sort((a, b) =>
       a.id === activePartId ? 1 : b.id === activePartId ? -1 : 0
     );
@@ -149,14 +172,13 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       for (const note of part.notes) {
         const x = playheadX + (note.startBeat - currentBeat) * pixelsPerBeat;
         const w = Math.max(10, note.durationBeats * pixelsPerBeat - 3);
-
         if (x + w < gutterWidth - 10 || x > width + 20) continue;
 
         const y = midiToCenterY(note.midi) - noteHeight / 2;
         const isCurrent = currentBeat >= note.startBeat && currentBeat <= note.startBeat + note.durationBeats;
 
         ctx.save();
-        ctx.globalAlpha = isPrimary ? (isCurrent ? 1 : 0.9) : 0.3;
+        ctx.globalAlpha = isPrimary ? (isCurrent ? 1 : 0.88) : 0.28;
         ctx.fillStyle = part.colorHex;
 
         ctx.beginPath();
@@ -180,7 +202,35 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       }
     }
 
-    // Línea de lectura vertical (Ámbar Dorado)
+    // Rastro de voz cantada (Entrenador Vocal)
+    if (pitchTrail.length > 1) {
+      ctx.lineWidth = 4;
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+
+      for (let i = 1; i < pitchTrail.length; i++) {
+        const prev = pitchTrail[i - 1];
+        const curr = pitchTrail[i];
+
+        // Cortar la línea si hubo pausa/silencio entre muestras
+        if (curr.beat - prev.beat > 0.35 || Math.abs(curr.midi - prev.midi) > 6) continue;
+
+        const x1 = playheadX + (prev.beat - currentBeat) * pixelsPerBeat;
+        const x2 = playheadX + (curr.beat - currentBeat) * pixelsPerBeat;
+        if (x2 < gutterWidth - 10 || x1 > width + 10) continue;
+
+        const y1 = Math.max(8, Math.min(height - 8, midiToCenterY(prev.midi)));
+        const y2 = Math.max(8, Math.min(height - 8, midiToCenterY(curr.midi)));
+
+        ctx.strokeStyle = statusToColor(curr.status);
+        ctx.beginPath();
+        ctx.moveTo(x1, y1);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+    }
+
+    // Línea de lectura vertical
     ctx.strokeStyle = '#F59E0B';
     ctx.lineWidth = 2.5;
     ctx.beginPath();
@@ -188,13 +238,33 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
     ctx.lineTo(playheadX, height);
     ctx.stroke();
 
+    // Punto brillante de la voz en vivo sobre la línea de lectura
+    if (livePitch) {
+      const clampedY = Math.max(10, Math.min(height - 10, midiToCenterY(livePitch.midi)));
+      const color = statusToColor(livePitch.status);
+
+      ctx.beginPath();
+      ctx.arc(playheadX, clampedY, 9, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.28;
+      ctx.fill();
+
+      ctx.globalAlpha = 1;
+      ctx.beginPath();
+      ctx.arc(playheadX, clampedY, 5.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = '#FFFFFF';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
     ctx.restore();
 
-    // 4. COLUMNA IZQUIERDA DE NOTAS (Eje de altura fijo)
+    // 4. Columna izquierda de notas
     ctx.fillStyle = isDark ? '#1A1E26' : '#EFECE6';
     ctx.fillRect(0, 0, gutterWidth, height);
 
-    // Borde derecho de la columna
     ctx.strokeStyle = isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.14)';
     ctx.lineWidth = 1;
     ctx.beginPath();
@@ -211,7 +281,6 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       const centerY = midiToCenterY(m);
       const yTop = centerY - rowHeight / 2;
 
-      // Fondo de cada tecla
       if (isActive) {
         const pillH = Math.max(rowHeight, 18);
         ctx.fillStyle = primaryPart?.colorHex || '#D97706';
@@ -223,7 +292,6 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
         ctx.fillRect(0, yTop, gutterWidth - 10, rowHeight);
       }
 
-      // Etiqueta de texto (siempre visible si está activa, o si cabe en el espacio)
       if (isActive || showAllLabels || !isAccidental) {
         ctx.fillStyle = isActive
           ? '#FFFFFF'
@@ -243,7 +311,36 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       }
     }
 
-    // 5. Indicador flotante de nota actual en la esquina superior derecha del visor
+    // 5. Indicador de afinación en vivo (arriba izquierda del visor)
+    if (livePitch) {
+      const label =
+        livePitch.status === 'ok'
+          ? `✓ Afinado (${midiToLabel(livePitch.midi)})`
+          : livePitch.status === 'low'
+          ? `↑ Sube un poco (${midiToLabel(livePitch.midi)})`
+          : livePitch.status === 'high'
+          ? `↓ Baja un poco (${midiToLabel(livePitch.midi)})`
+          : `Voz: ${midiToLabel(livePitch.midi)}`;
+
+      ctx.font = '700 12px system-ui, sans-serif';
+      const tw = ctx.measureText(label).width;
+      const bx = gutterWidth + 10;
+      const by = 10;
+      const bw = tw + 20;
+      const bh = 26;
+
+      ctx.fillStyle = statusToColor(livePitch.status);
+      ctx.beginPath();
+      ctx.roundRect(bx, by, bw, bh, 8);
+      ctx.fill();
+
+      ctx.fillStyle = '#FFFFFF';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, bx + bw / 2, by + bh / 2);
+    }
+
+    // 6. Indicador de nota objetivo actual (arriba derecha)
     if (activeNoteInfo && primaryPart) {
       const badgeText = activeNoteInfo.lyric
         ? `${midiToLabel(activeNoteInfo.midi)} · "${activeNoteInfo.lyric}"`
@@ -266,7 +363,7 @@ export const PianoRollView: React.FC<PianoRollViewProps> = ({
       ctx.textBaseline = 'middle';
       ctx.fillText(badgeText, boxX + boxW / 2, boxY + boxH / 2);
     }
-  }, [parts, activePartId, mode, currentBeat, isDark]);
+  }, [parts, activePartId, mode, currentBeat, isDark, pitchTrail, livePitch]);
 
   return (
     <div className="w-full h-72 sm:h-88 rounded-2xl overflow-hidden border border-slate-200 dark:border-slate-800 shadow-inner">

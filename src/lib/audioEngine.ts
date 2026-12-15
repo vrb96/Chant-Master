@@ -21,6 +21,8 @@ export class ChoirAudioEngine {
   // Bucle A-B y conteo previo
   private loopStartBeat: number | null = null;
   private loopEndBeat: number | null = null;
+  private stopAtBeat: number | null = null;
+  private onStopAtBeatReached?: () => void;
   private countInTimeouts: number[] = [];
 
   public totalBeats = 0;
@@ -80,6 +82,11 @@ export class ChoirAudioEngine {
       this.loopStartBeat = null;
       this.loopEndBeat = null;
     }
+  }
+
+  public setStopAtBeat(beat: number | null, onReached?: () => void) {
+    this.stopAtBeat = beat;
+    this.onStopAtBeatReached = onReached;
   }
 
   public seek(beat: number) {
@@ -215,6 +222,16 @@ export class ChoirAudioEngine {
 
     this.currentBeat += elapsedSec * beatsPerSec;
     this.lastTickTime = now;
+
+    // Verificar fin de fragmento único (modo Escucha y Repite)
+    if (this.stopAtBeat !== null && this.currentBeat >= this.stopAtBeat) {
+      const cb = this.onStopAtBeatReached;
+      this.stopAtBeat = null;
+      this.onStopAtBeatReached = undefined;
+      this.pause();
+      cb?.();
+      return;
+    }
 
     // Verificar reinicio de bucle A-B
     if (

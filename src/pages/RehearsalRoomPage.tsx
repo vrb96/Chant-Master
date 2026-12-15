@@ -4,7 +4,13 @@ import { supabase } from '../lib/supabase';
 import { useTheme } from '../context/ThemeContext';
 import { extractXmlFromBlob, parseMusicXML, type ParsedScore } from '../lib/musicxmlParser';
 import { ChoirAudioEngine } from '../lib/audioEngine';
-import { PianoRollView } from '../components/PianoRollView';
+import { VocalPitchDetector } from '../lib/pitchDetector';
+import {
+  PianoRollView,
+  type PitchPoint,
+  type LivePitchFeedback,
+  type PitchStatus,
+} from '../components/PianoRollView';
 import type { MembresiaCoro } from './ChoirsPage';
 import type { Obra } from './RepertoirePage';
 import {
@@ -23,7 +29,12 @@ import {
   AlertTriangle,
   Radio,
   Repeat,
-  Timer
+  Timer,
+  Mic,
+  MicOff,
+  Headphones,
+  Award,
+  ArrowRight
 } from 'lucide-react';
 
 interface RehearsalRoomPageProps {
@@ -59,6 +70,27 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   const [loopStartMeasure, setLoopStartMeasure] = useState(1);
   const [loopEndMeasure, setLoopEndMeasure] = useState(4);
 
+  // Entrenador de Afinación ("Escucha y Repite")
+  type CoachPhase = 'idle' | 'listening' | 'singing' | 'result';
+  const [coachPhase, setCoachPhase] = useState<CoachPhase>('idle');
+  const [micError, setMicError] = useState<string | null>(null);
+  const [pitchTrail, setPitchTrail] = useState<PitchPoint[]>([]);
+  const [livePitch, setLivePitch] = useState<LivePitchFeedback | null>(null);
+  const [coachResult, setCoachResult] = useState<{
+    accuracy: number;
+    worstMeasure: number | null;
+    totalSamples: number;
+  } | null>(null);
+
+  const pitchDetectorRef = useRef<VocalPitchDetector | null>(null);
+  const pitchTimerRef = useRef<number | null>(null);
+  const currentBeatRef = useRef<number>(0);
+  const coachStatsRef = useRef<{ ok: number; total: number; measureErrors: Map<number, number> }>({
+    ok: 0,
+    total: 0,
+    measureErrors: new Map(),
+  });
+
   // Referencias
   const engineRef = useRef<ChoirAudioEngine | null>(null);
   const osmdContainerRef = useRef<HTMLDivElement | null>(null);
@@ -92,7 +124,10 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
 
         setScore(parsed);
         engine.load(parsed.parts, parsed.tempoBpm, parsed.totalBeats);
-        engine.onBeatUpdate = (beat) => setCurrentBeat(beat);
+        engine.onBeatUpdate = (beat) => {
+          currentBeatRef.current = beat;
+          setCurrentBeat(beat);
+        };
         engine.onEnded = () => setIsPlaying(false);
 
         engine.onCountInTick = (beatNum) => setCountInDisplay(beatNum);
@@ -138,6 +173,8 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
       cancelled = true;
       engine.dispose();
       wakeLockRef.current?.release().catch(() => {});
+      if (pitchTimerRef.current !== null) clearInterval(pitchTimerRef.current);
+      pitchDetectorRef.current?.stop();
     };
   }, [obra.id, obra.ruta_musicxml, membresia.id, membresia.cuerda.codigo]);
 
@@ -300,6 +337,163 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     );
   };
 
+  const stopCoach = (restoreVols = true) => {
+    if (pitchTimerRef.current !== null) {
+      clearInterval(pitchTimerRef.current);
+      pitchTimerRef.current = null;
+    }
+    pitchDetectorRef.current?.stop();
+    pitchDetectorRef.current = null;
+    engineRef.current?.setStopAtBeat(null);
+    engineRef.current?.pause();
+    setIsPlaying(false);
+    setLivePitch(null);
+    setCoachPhase('idle');
+
+    if (restoreVols && score && engineRef.current) {
+      score.parts.forEach((p) => {
+        engineRef.current!.setPartVolume(p.id, volumes[p.id] ?? 0);
+      });
+    }
+  };
+
+  const iniciarEscuchaYRepite = async (startM = loopStartMeasure, endM = loopEndMeasure) => {
+    if (!score || !engineRef.current) return;
+    setMicError(null);
+    setCoachResult(null);
+    setPitchTrail([]);
+    setLivePitch(null);
+    setViewMode('pianoroll');
+
+    const startBound = score.measureBounds[startM - 1];
+    const endBound = score.measureBounds[endM - 1];
+    if (!startBound || !endBound) return;
+
+    // 1. Pedir permiso de micrófono desde el clic del usuario
+    try {
+      const detector = new VocalPitchDetector();
+      await detector.start();
+      pitchDetectorRef.current = detector;
+    } catch {
+      setMicError('Necesitamos permiso de micrófono para escuchar tu afinación.');
+      return;
+    }
+
+    // 2. Fase ESCUCHA: reproducir solo el fragmento con la voz guía activa
+    setCoachPhase('listening');
+    engineRef.current.pause();
+    engineRef.current.setLoop(null, null);
+
+    score.parts.forEach((p) => {
+      engineRef.current!.setPartVolume(p.id, p.id === activePartId ? 1.0 : 0.0);
+    });
+
+    engineRef.current.seek(startBound.startBeat);
+    engineRef.current.setStopAtBeat(endBound.endBeat, () => {
+      // Al terminar de escuchar, arranca automáticamente el turno de cantar
+      iniciarTurnoCanto(startBound.startBeat, endBound.endBeat);
+    });
+
+    setIsPlaying(true);
+    engineRef.current.play(false);
+  };
+
+  const iniciarTurnoCanto = (startBeat: number, endBeat: number) => {
+    if (!score || !engineRef.current) return;
+    setCoachPhase('singing');
+    setPitchTrail([]);
+    coachStatsRef.current = { ok: 0, total: 0, measureErrors: new Map() };
+
+    // Silenciar la melodía guía para que no se meta al micrófono (y el alumno cante de memoria)
+    score.parts.forEach((p) => {
+      engineRef.current!.setPartVolume(p.id, 0.0);
+    });
+
+    const activePart = score.parts.find((p) => p.id === activePartId);
+
+    engineRef.current.seek(startBeat);
+    engineRef.current.setStopAtBeat(endBeat, () => {
+      // Finalizar evaluación
+      if (pitchTimerRef.current !== null) {
+        clearInterval(pitchTimerRef.current);
+        pitchTimerRef.current = null;
+      }
+      pitchDetectorRef.current?.stop();
+      pitchDetectorRef.current = null;
+      setIsPlaying(false);
+      setLivePitch(null);
+
+      // Restaurar volúmenes normales
+      score.parts.forEach((p) => {
+        engineRef.current!.setPartVolume(p.id, volumes[p.id] ?? 0);
+      });
+
+      const { ok, total, measureErrors } = coachStatsRef.current;
+      const accuracy = total > 0 ? Math.round((ok / total) * 100) : 0;
+
+      let worstMeasure: number | null = null;
+      let maxErr = 0;
+      measureErrors.forEach((count, m) => {
+        if (count > maxErr) {
+          maxErr = count;
+          worstMeasure = m;
+        }
+      });
+
+      setCoachResult({ accuracy, worstMeasure, totalSamples: total });
+      setCoachPhase('result');
+    });
+
+    setIsPlaying(true);
+    // Conteo previo de 4 tiempos antes de empezar a cantar
+    engineRef.current.play(true);
+
+    // Muestreo de afinación cada 50ms
+    if (pitchTimerRef.current !== null) clearInterval(pitchTimerRef.current);
+    pitchTimerRef.current = window.setInterval(() => {
+      const sample = pitchDetectorRef.current?.getCurrentPitch();
+      if (!sample || !activePart) {
+        setLivePitch(null);
+        return;
+      }
+
+      const beat = currentBeatRef.current;
+      const targetNote = activePart.notes.find(
+        (n) => beat >= n.startBeat - 0.05 && beat <= n.startBeat + n.durationBeats + 0.05
+      );
+
+      let status: PitchStatus = 'neutral';
+      let centsDiff = 0;
+
+      if (targetNote) {
+        centsDiff = Math.round((sample.midi - targetNote.midi) * 100);
+        // Tolerancia realista para ensayo coral: ±40 cents
+        if (Math.abs(centsDiff) <= 40) {
+          status = 'ok';
+          coachStatsRef.current.ok += 1;
+        } else {
+          status = centsDiff > 0 ? 'high' : 'low';
+          const prevErr = coachStatsRef.current.measureErrors.get(targetNote.measure) || 0;
+          coachStatsRef.current.measureErrors.set(targetNote.measure, prevErr + 1);
+        }
+        coachStatsRef.current.total += 1;
+      }
+
+      setLivePitch({ midi: sample.midi, status, centsDiff });
+      setPitchTrail((prev) => [...prev.slice(-300), { beat, midi: sample.midi, status }]);
+    }, 50);
+  };
+
+  const avanzarSiguienteFragmento = () => {
+    if (!score) return;
+    const span = Math.max(1, loopEndMeasure - loopStartMeasure + 1);
+    const nextStart = Math.min(score.totalMeasures, loopEndMeasure + 1);
+    const nextEnd = Math.min(score.totalMeasures, nextStart + span - 1);
+    setLoopStartMeasure(nextStart);
+    setLoopEndMeasure(nextEnd);
+    iniciarEscuchaYRepite(nextStart, nextEnd);
+  };
+
   const progressPct = score && score.totalBeats > 0 ? (currentBeat / score.totalBeats) * 100 : 0;
 
   // Sincronizar Bucle A-B con el motor de audio
@@ -433,12 +627,112 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                 mode={studyMode}
                 currentBeat={currentBeat}
                 isDark={resolvedTheme === 'dark'}
+                pitchTrail={pitchTrail}
+                livePitch={livePitch}
               />
             ) : (
               <div className="w-full max-h-[55vh] overflow-y-auto rounded-2xl bg-[#F8F7F4] text-slate-900 p-3 border border-slate-200 shadow-inner">
                 <div ref={osmdContainerRef} />
               </div>
             )}
+
+            {/* ENTRENADOR DE AFINACIÓN: ESCUCHA Y REPITE */}
+            <div className="p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border-2 border-accent/40 shadow-sm space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-accent/15 text-accent flex items-center justify-center shrink-0">
+                    {coachPhase === 'listening' ? (
+                      <Headphones className="w-5 h-5 animate-pulse" />
+                    ) : (
+                      <Mic className={`w-5 h-5 ${coachPhase === 'singing' ? 'animate-pulse text-rose-500' : ''}`} />
+                    )}
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-bold">
+                      {coachPhase === 'listening'
+                        ? `Paso 1: Escucha (Compases ${loopStartMeasure}–${loopEndMeasure})`
+                        : coachPhase === 'singing'
+                        ? countInDisplay
+                          ? `Prepárate... ${countInDisplay}`
+                          : 'Paso 2: ¡Tu turno! Canta ahora'
+                        : 'Entrenador de Afinación'}
+                    </h3>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      {coachPhase === 'idle' || coachPhase === 'result'
+                        ? `Escucha los compases ${loopStartMeasure} a ${loopEndMeasure} y luego cántalos para medir tu afinación.`
+                        : coachPhase === 'listening'
+                        ? 'Pon atención a la melodía guía...'
+                        : 'Sigue la línea verde sobre las barras de tu cuerda.'}
+                    </p>
+                  </div>
+                </div>
+
+                {coachPhase === 'listening' || coachPhase === 'singing' ? (
+                  <button
+                    onClick={() => stopCoach(true)}
+                    className="px-4 py-2 rounded-xl bg-rose-500 hover:bg-rose-600 text-white text-xs font-bold flex items-center gap-1.5 transition"
+                  >
+                    <MicOff className="w-4 h-4" /> Detener
+                  </button>
+                ) : (
+                  <button
+                    onClick={() => iniciarEscuchaYRepite()}
+                    className="px-4 py-2 rounded-xl bg-accent hover:bg-amber-600 text-white text-xs font-bold shadow-sm flex items-center gap-1.5 transition"
+                  >
+                    <Mic className="w-4 h-4" /> Escucha y Repite
+                  </button>
+                )}
+              </div>
+
+              {micError && (
+                <p className="text-xs text-rose-600 dark:text-rose-400 bg-rose-500/10 px-3 py-2 rounded-lg">
+                  {micError}
+                </p>
+              )}
+
+              {coachPhase === 'result' && coachResult && (
+                <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div
+                      className={`px-3 py-1.5 rounded-xl text-sm font-extrabold flex items-center gap-1.5 ${
+                        coachResult.accuracy >= 80
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                          : coachResult.accuracy >= 55
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                          : 'bg-rose-500/15 text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      <Award className="w-4 h-4" />
+                      {coachResult.totalSamples > 0
+                        ? `${coachResult.accuracy}% afinado`
+                        : 'No detectamos tu voz'}
+                    </div>
+                    {coachResult.worstMeasure && coachResult.accuracy < 90 && (
+                      <span className="text-xs text-slate-500 dark:text-slate-400">
+                        Reforzar: <strong>Compás {coachResult.worstMeasure}</strong>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => iniciarEscuchaYRepite()}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-semibold hover:border-accent transition"
+                    >
+                      Repetir
+                    </button>
+                    {loopEndMeasure < score.totalMeasures && (
+                      <button
+                        onClick={avanzarSiguienteFragmento}
+                        className="px-3 py-1.5 rounded-lg bg-primary text-white dark:bg-accent text-xs font-semibold flex items-center gap-1 transition"
+                      >
+                        Siguiente <ArrowRight className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
 
             {/* CONSOLA DE REPRODUCCIÓN */}
             <div className="p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
