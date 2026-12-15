@@ -15,12 +15,18 @@ export interface ParsedPart {
   colorHex: string;
   notes: ParsedNote[];
 }
+export interface MeasureBound {
+  measure: number;
+  startBeat: number;
+  endBeat: number;
+}
 
 export interface ParsedScore {
   xmlString: string;
   tempoBpm: number;
   totalBeats: number;
   totalMeasures: number;
+  measureBounds: MeasureBound[];
   parts: ParsedPart[];
 }
 
@@ -99,6 +105,7 @@ export function parseMusicXML(xmlString: string): ParsedScore {
   let globalTempo = 100;
   let maxBeats = 0;
   let maxMeasures = 0;
+  const measureBounds: MeasureBound[] = [];
   const parts: ParsedPart[] = [];
 
   // 2. Recorrer cada parte y sus compases
@@ -120,6 +127,7 @@ export function parseMusicXML(xmlString: string): ParsedScore {
 
     measures.forEach((measureEl, mIdx) => {
       const measureNum = parseInt(measureEl.getAttribute('number') || String(mIdx + 1), 10) || mIdx + 1;
+      const measureStartBeat = currentBeat;
 
       // Detectar tempo si existe
       const soundTempo = measureEl.querySelector('sound[tempo]')?.getAttribute('tempo');
@@ -194,6 +202,13 @@ export function parseMusicXML(xmlString: string): ParsedScore {
           }
         }
       }
+      if (partIndex === 0) {
+        measureBounds.push({
+          measure: measureNum,
+          startBeat: measureStartBeat,
+          endBeat: Math.max(currentBeat, measureStartBeat + 1),
+        });
+      }
     });
 
     maxBeats = Math.max(maxBeats, currentBeat);
@@ -213,6 +228,7 @@ export function parseMusicXML(xmlString: string): ParsedScore {
     tempoBpm: globalTempo,
     totalBeats: maxBeats,
     totalMeasures: maxMeasures,
+    measureBounds,
     parts,
   };
 }

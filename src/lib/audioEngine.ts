@@ -18,9 +18,15 @@ export class ChoirAudioEngine {
   private schedulerId: number | null = null;
   private activeOscillators = new Set<OscillatorNode>();
 
+  // Bucle A-B y conteo previo
+  private loopStartBeat: number | null = null;
+  private loopEndBeat: number | null = null;
+  private countInTimeouts: number[] = [];
+
   public totalBeats = 0;
   public onBeatUpdate?: (beat: number) => void;
   public onEnded?: () => void;
+  public onCountInTick?: (beatNum: number | null) => void;
 
   public load(parts: ParsedPart[], tempoBpm: number, totalBeats: number) {
     this.stop();
@@ -28,18 +34,21 @@ export class ChoirAudioEngine {
     this.baseBpm = tempoBpm;
     this.totalBeats = totalBeats;
     this.currentBeat = 0;
+    this.loopStartBeat = null;
+    this.loopEndBeat = null;
   }
 
   private ensureContext(): AudioContext {
     if (!this.ctx) {
-      const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx();
     }
     if (this.ctx.state === 'suspended') {
       this.ctx.resume();
     }
 
-    // Crear un GainNode independiente por cada cuerda
     for (const part of this.parts) {
       if (!this.partGains.has(part.id)) {
         const gain = this.ctx.createGain();
@@ -63,22 +72,24 @@ export class ChoirAudioEngine {
     this.speedMultiplier = Math.max(0.5, Math.min(1.25, multiplier));
   }
 
+  public setLoop(startBeat: number | null, endBeat: number | null) {
+    if (startBeat !== null && endBeat !== null && endBeat > startBeat) {
+      this.loopStartBeat = startBeat;
+      this.loopEndBeat = endBeat;
+    } else {
+      this.loopStartBeat = null;
+      this.loopEndBeat = null;
+    }
+  }
+
   public seek(beat: number) {
     const wasPlaying = this.isPlaying;
     if (wasPlaying) this.pause();
     this.currentBeat = Math.max(0, Math.min(this.totalBeats, beat));
     this.onBeatUpdate?.(this.currentBeat);
-    if (wasPlaying) this.play();
+    if (wasPlaying) this.play(false);
   }
 
-  public getCurrentBeat(): number {
-    if (!this.isPlaying || !this.ctx) return this.currentBeat;
-    const elapsedSec = this.ctx.currentTime - this.lastTickTime;
-    const beatsPerSec = (this.baseBpm * this.speedMultiplier) / 60;
-    return Math.min(this.totalBeats, this.currentBeat + elapsedSec * beatsPerSec);
-  }
-
-  /** Diapasón: toca una nota de referencia suave de 1.2 segundos */
   public playReferencePitch(midi: number) {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
@@ -104,20 +115,95 @@ export class ChoirAudioEngine {
     osc.stop(now + 1.25);
   }
 
-  public play() {
-    if (this.isPlaying || this.parts.length === 0) return;
+  private playClick(accent: boolean) {
     const ctx = this.ensureContext();
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const env = ctx.createGain();
 
-    if (this.currentBeat >= this.totalBeats - 0.1) {
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(accent ? 1050 : 780, now);
+
+    env.gain.setValueAtTime(0.001, now);
+    env.gain.linearRampToValueAtTime(accent ? 0.35 : 0.22, now + 0.005);
+    env.gain.exponentialRampToValueAtTime(0.001, now + 0.07);
+
+    osc.connect(env);
+    env.connect(ctx.destination);
+
+    osc.start(now);
+    osc.stop(now + 0.08);
+  }
+
+  private clearCountIn() {
+    this.countInTimeouts.forEach((id) => clearTimeout(id));
+    this.countInTimeouts = [];
+    this.onCountInTick?.(null);
+  }
+
+  public play(useCountIn = false) {
+    if (this.isPlaying || this.parts.length === 0) return;
+    this.ensureContext();
+    this.clearCountIn();
+
+    // Si hay bucle activo y el cursor está fuera, ir al inicio del bucle
+    if (
+      this.loopStartBeat !== null &&
+      this.loopEndBeat !== null &&
+      (this.currentBeat < this.loopStartBeat || this.currentBeat >= this.loopEndBeat)
+    ) {
+      this.currentBeat = this.loopStartBeat;
+      this.onBeatUpdate?.(this.currentBeat);
+    } else if (this.currentBeat >= this.totalBeats - 0.1) {
       this.currentBeat = 0;
     }
 
+    if (!useCountIn) {
+      this.startPlaybackImmediate();
+      return;
+    }
+
+    // Conteo previo de 4 tiempos al tempo actual
+    const beatMs = (60 / (this.baseBpm * this.speedMultiplier)) * 1000;
     this.isPlaying = true;
-    this.lastTickTime = ctx.currentTime;
+
+    for (let i = 0; i < 4; i++) {
+      const id = window.setTimeout(() => {
+        if (!this.isPlaying) return;
+        this.playClick(i === 0);
+        this.onCountInTick?.(i + 1);
+      }, i * beatMs);
+      this.countInTimeouts.push(id);
+    }
+
+    const startId = window.setTimeout(() => {
+      if (!this.isPlaying) return;
+      this.onCountInTick?.(null);
+      this.startPlaybackImmediate();
+    }, 4 * beatMs);
+    this.countInTimeouts.push(startId);
+  }
+
+  private startPlaybackImmediate() {
+    if (!this.ctx) return;
+    this.isPlaying = true;
+    this.lastTickTime = this.ctx.currentTime;
     this.scheduledUntilBeat = this.currentBeat;
 
     this.scheduleWindow();
+    if (this.schedulerId !== null) clearInterval(this.schedulerId);
     this.schedulerId = window.setInterval(() => this.tick(), 40);
+  }
+
+  private stopActiveOscillators() {
+    this.activeOscillators.forEach((osc) => {
+      try {
+        osc.stop();
+      } catch {
+        // ya detenido
+      }
+    });
+    this.activeOscillators.clear();
   }
 
   private tick() {
@@ -129,6 +215,20 @@ export class ChoirAudioEngine {
 
     this.currentBeat += elapsedSec * beatsPerSec;
     this.lastTickTime = now;
+
+    // Verificar reinicio de bucle A-B
+    if (
+      this.loopStartBeat !== null &&
+      this.loopEndBeat !== null &&
+      this.currentBeat >= this.loopEndBeat
+    ) {
+      this.stopActiveOscillators();
+      this.currentBeat = this.loopStartBeat;
+      this.scheduledUntilBeat = this.loopStartBeat;
+      this.onBeatUpdate?.(this.currentBeat);
+      this.scheduleWindow();
+      return;
+    }
 
     this.onBeatUpdate?.(this.currentBeat);
 
@@ -146,8 +246,12 @@ export class ChoirAudioEngine {
   private scheduleWindow() {
     if (!this.ctx) return;
     const beatsPerSec = (this.baseBpm * this.speedMultiplier) / 60;
-    const lookaheadBeats = 0.25 * beatsPerSec; // 250ms de anticipación
-    const windowEnd = this.currentBeat + lookaheadBeats;
+    const lookaheadBeats = 0.25 * beatsPerSec;
+    let windowEnd = this.currentBeat + lookaheadBeats;
+
+    if (this.loopEndBeat !== null) {
+      windowEnd = Math.min(windowEnd, this.loopEndBeat);
+    }
 
     for (const part of this.parts) {
       const partGain = this.partGains.get(part.id);
@@ -173,7 +277,6 @@ export class ChoirAudioEngine {
     const filter = this.ctx.createBiquadFilter();
     const env = this.ctx.createGain();
 
-    // Timbre cálido tipo órgano/coro suave (no pitido agudo)
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(midiToFreq(midi), startTime);
 
@@ -207,18 +310,12 @@ export class ChoirAudioEngine {
 
   public pause() {
     this.isPlaying = false;
+    this.clearCountIn();
     if (this.schedulerId !== null) {
       clearInterval(this.schedulerId);
       this.schedulerId = null;
     }
-    this.activeOscillators.forEach((osc) => {
-      try {
-        osc.stop();
-      } catch {
-        // ya detenido
-      }
-    });
-    this.activeOscillators.clear();
+    this.stopActiveOscillators();
   }
 
   public stop() {
@@ -226,7 +323,6 @@ export class ChoirAudioEngine {
     this.currentBeat = 0;
   }
 
-  /** Liberar memoria de audio al salir de la obra */
   public dispose() {
     this.stop();
     if (this.ctx) {

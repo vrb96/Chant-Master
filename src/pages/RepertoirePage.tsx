@@ -13,7 +13,9 @@ import {
   Upload,
   X,
   ChevronRight,
+  BarChart3,
 } from 'lucide-react';
+import { DirectorAnalyticsModal } from '../components/DirectorAnalyticsModal';
 
 export interface Obra {
   id: string;
@@ -40,6 +42,7 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
   onBack,
   onSelectObra,
 }) => {
+  const [analyticsObra, setAnalyticsObra] = useState<Obra | null>(null);
   const [obras, setObras] = useState<Obra[]>([]);
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
@@ -226,16 +229,14 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
         ) : (
           <div className="space-y-3">
             {obras.map((obra) => (
-              <button
+              <div
                 key={obra.id}
-                onClick={() =>
-                  onSelectObra
-                    ? onSelectObra(obra)
-                    : alert(`Abriendo Sala de Ensayo para: ${obra.titulo}`)
-                }
-                className="w-full text-left p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-800 shadow-sm hover:border-accent transition flex items-center justify-between gap-4"
+                className="w-full p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-800 shadow-sm hover:border-accent transition flex items-center justify-between gap-3"
               >
-                <div className="min-w-0 flex-1">
+                <button
+                  onClick={() => onSelectObra?.(obra)}
+                  className="min-w-0 flex-1 text-left"
+                >
                   <div className="flex items-center gap-2 flex-wrap">
                     <h3 className="font-bold text-base sm:text-lg truncate">{obra.titulo}</h3>
                     <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-accent/15 text-accent dark:text-accent-dark">
@@ -261,10 +262,27 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                       v{obra.version}
                     </span>
                   </div>
-                </div>
+                </button>
 
-                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
-              </button>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {membresia.rol === 'director' && (
+                    <button
+                      onClick={() => setAnalyticsObra(obra)}
+                      className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-accent/15 hover:text-accent transition"
+                      title="Ver tiempos y progreso del coro"
+                    >
+                      <BarChart3 className="w-5 h-5" />
+                    </button>
+                  )}
+                  <button
+                    onClick={() => onSelectObra?.(obra)}
+                    className="p-1.5 text-slate-400 hover:text-accent transition"
+                    aria-label="Abrir obra"
+                  >
+                    <ChevronRight className="w-5 h-5" />
+                  </button>
+                </div>
+              </div>
             ))}
           </div>
         )}
@@ -385,6 +403,14 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
             </form>
           </div>
         </div>
+      )}
+
+      {analyticsObra && (
+        <DirectorAnalyticsModal
+          coroId={membresia.coro.id}
+          obra={analyticsObra}
+          onClose={() => setAnalyticsObra(null)}
+        />
       )}
     </div>
   );

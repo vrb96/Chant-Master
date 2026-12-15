@@ -22,6 +22,8 @@ import {
   Loader2,
   AlertTriangle,
   Radio,
+  Repeat,
+  Timer
 } from 'lucide-react';
 
 interface RehearsalRoomPageProps {
@@ -49,6 +51,13 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
   const [aprendida, setAprendida] = useState(false);
+
+  // Conteo previo y Bucle A-B
+  const [countInEnabled, setCountInEnabled] = useState(true);
+  const [countInDisplay, setCountInDisplay] = useState<number | null>(null);
+  const [loopEnabled, setLoopEnabled] = useState(false);
+  const [loopStartMeasure, setLoopStartMeasure] = useState(1);
+  const [loopEndMeasure, setLoopEndMeasure] = useState(4);
 
   // Referencias
   const engineRef = useRef<ChoirAudioEngine | null>(null);
@@ -85,6 +94,10 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
         engine.load(parsed.parts, parsed.tempoBpm, parsed.totalBeats);
         engine.onBeatUpdate = (beat) => setCurrentBeat(beat);
         engine.onEnded = () => setIsPlaying(false);
+
+        engine.onCountInTick = (beatNum) => setCountInDisplay(beatNum);
+        setLoopStartMeasure(1);
+        setLoopEndMeasure(Math.min(4, Math.max(1, parsed.totalMeasures)));
 
         // Elegir automáticamente la cuerda del usuario si existe en la obra
         const matched =
@@ -190,6 +203,8 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
         progreso_id: progreso.id,
         modo: studyMode,
         segundos_activos: segundos,
+        compas_inicio: loopEnabled ? loopStartMeasure : null,
+        compas_fin: loopEnabled ? loopEndMeasure : null,
       });
     }
   };
@@ -202,7 +217,7 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
       registrarTiempoEnsayo();
     } else {
       playStartTimeRef.current = Date.now();
-      engineRef.current.play();
+      engineRef.current.play(countInEnabled);
       setIsPlaying(true);
     }
   };
@@ -286,6 +301,20 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   };
 
   const progressPct = score && score.totalBeats > 0 ? (currentBeat / score.totalBeats) * 100 : 0;
+
+  // Sincronizar Bucle A-B con el motor de audio
+  useEffect(() => {
+    if (!score || !engineRef.current) return;
+    if (!loopEnabled) {
+      engineRef.current.setLoop(null, null);
+      return;
+    }
+    const startBound = score.measureBounds[loopStartMeasure - 1];
+    const endBound = score.measureBounds[loopEndMeasure - 1];
+    if (startBound && endBound && endBound.endBeat > startBound.startBeat) {
+      engineRef.current.setLoop(startBound.startBeat, endBound.endBeat);
+    }
+  }, [loopEnabled, loopStartMeasure, loopEndMeasure, score]);
 
   return (
     <div className="min-h-screen bg-canvas-light dark:bg-canvas-dark text-slate-900 dark:text-slate-100 pb-10">
@@ -475,6 +504,72 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                     </button>
                   ))}
                 </div>
+
+                  {/* Conteo Previo y Bucle A-B por compás */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+                {/* Toggle Conteo Previo */}
+                <button
+                  onClick={() => setCountInEnabled(!countInEnabled)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition ${
+                    countInEnabled
+                      ? 'border-accent bg-accent/10 text-accent dark:text-accent-dark'
+                      : 'border-slate-200 dark:border-slate-700 text-slate-500'
+                  }`}
+                >
+                  <Timer className="w-3.5 h-3.5" />
+                  Conteo 4t {countInDisplay ? `(${countInDisplay})` : countInEnabled ? 'ON' : 'OFF'}
+                </button>
+
+                {/* Controles de Bucle A-B */}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <button
+                    onClick={() => {
+                      const next = !loopEnabled;
+                      setLoopEnabled(next);
+                      if (next && score.measureBounds[loopStartMeasure - 1]) {
+                        engineRef.current?.seek(score.measureBounds[loopStartMeasure - 1].startBeat);
+                      }
+                    }}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition ${
+                      loopEnabled
+                        ? 'border-accent bg-accent text-white'
+                        : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                    }`}
+                  >
+                    <Repeat className="w-3.5 h-3.5" />
+                    Bucle A–B
+                  </button>
+
+                  <div className="flex items-center gap-1.5 text-xs">
+                    <span className="text-slate-500">Compás</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={Math.max(1, score.totalMeasures)}
+                      value={loopStartMeasure}
+                      onChange={(e) => {
+                        const val = Math.max(1, Math.min(score.totalMeasures, Number(e.target.value) || 1));
+                        setLoopStartMeasure(val);
+                        if (val > loopEndMeasure) setLoopEndMeasure(val);
+                      }}
+                      className="w-14 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-center font-semibold"
+                    />
+                    <span className="text-slate-500">a</span>
+                    <input
+                      type="number"
+                      min={loopStartMeasure}
+                      max={Math.max(1, score.totalMeasures)}
+                      value={loopEndMeasure}
+                      onChange={(e) => {
+                        const val = Math.max(loopStartMeasure, Math.min(score.totalMeasures, Number(e.target.value) || loopStartMeasure));
+                        setLoopEndMeasure(val);
+                      }}
+                      className="w-14 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-transparent text-center font-semibold"
+                    />
+                  </div>
+                </div>
+              </div>
+
               </div>
             </div>
 
