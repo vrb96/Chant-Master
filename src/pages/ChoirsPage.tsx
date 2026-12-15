@@ -141,7 +141,7 @@ export const ChoirsPage: React.FC<ChoirsPageProps> = ({
         <div className="max-w-3xl mx-auto px-4 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-accent/15 ring-1 ring-accent/30 flex items-center justify-center">
-              <Music className="w-5 h-5 text-accent" />
+              <img src="/pwa-192x192.png" alt="Chant Master" className="w-9 h-9 rounded-xl shadow-sm ring-1 ring-white/10"/>
             </div>
             <span className="font-extrabold text-base tracking-tight">Chant Master</span>
           </div>

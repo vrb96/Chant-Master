@@ -2,6 +2,12 @@ import React, { useEffect, useState } from 'react';
 import { supabase } from '../lib/supabase';
 import { type MembresiaCoro } from './ChoirsPage';
 import { DirectorAnalyticsModal } from '../components/DirectorAnalyticsModal';
+import { extractXmlFromBlob } from '../lib/musicxmlParser';
+import {
+  deleteCachedScore,
+  getAllCachedScoreVersions,
+  saveCachedScore,
+} from '../lib/offlineStorage';
 import {
   ArrowLeft,
   Plus,
@@ -19,6 +25,9 @@ import {
   Trash2,
   Archive,
   AlertTriangle,
+  Download,
+  HardDriveDownload,
+  WifiOff,
 } from 'lucide-react';
 
 export interface EstadoObra {
@@ -71,6 +80,11 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
 
+  // Estado Offline y descargas locales
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
+  const [cachedVersions, setCachedVersions] = useState<Record<string, number>>({});
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
   // Modales del Director
   const [analyticsObra, setAnalyticsObra] = useState<Obra | null>(null);
   const [showModal, setShowModal] = useState(false);
@@ -88,8 +102,35 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  const repertoireCacheKey = `chant-master-repertoire-${membresia.coro.id}`;
+
+  useEffect(() => {
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
   const cargarDatos = async () => {
     setLoading(true);
+    const cachedMap = await getAllCachedScoreVersions();
+    setCachedVersions(cachedMap);
+
+    if (!navigator.onLine) {
+      try {
+        const saved = localStorage.getItem(repertoireCacheKey);
+        if (saved) setObras(JSON.parse(saved) as Obra[]);
+      } catch {
+        // Ignorar si no hay copia previa
+      }
+      setLoading(false);
+      return;
+    }
+
     const [obrasRes, estadosRes] = await Promise.all([
       supabase
         .from('obras')
@@ -114,8 +155,20 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
 
     if (obrasRes.error) {
       console.error('Error cargando obras:', obrasRes.error);
+      try {
+        const saved = localStorage.getItem(repertoireCacheKey);
+        if (saved) setObras(JSON.parse(saved) as Obra[]);
+      } catch {
+        // Ignorar
+      }
     } else if (obrasRes.data) {
-      setObras(obrasRes.data as unknown as Obra[]);
+      const list = obrasRes.data as unknown as Obra[];
+      setObras(list);
+      try {
+        localStorage.setItem(repertoireCacheKey, JSON.stringify(list));
+      } catch {
+        // Ignorar
+      }
     }
 
     if (!estadosRes.error && estadosRes.data) {
@@ -127,6 +180,52 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
   useEffect(() => {
     cargarDatos();
   }, [membresia.coro.id]);
+
+  const handleToggleOfflineDownload = async (obra: Obra) => {
+    const isUpToDate = cachedVersions[obra.id] === obra.version;
+
+    // Si ya está descargada en la versión actual, permitir quitarla del dispositivo
+    if (isUpToDate) {
+      await deleteCachedScore(obra.id);
+      setCachedVersions((prev) => {
+        const next = { ...prev };
+        delete next[obra.id];
+        return next;
+      });
+      return;
+    }
+
+    if (!navigator.onLine) {
+      alert('Necesitas conexión a internet para descargar esta obra por primera vez.');
+      return;
+    }
+
+    setDownloadingId(obra.id);
+    try {
+      const { data: blob, error } = await supabase.storage
+        .from('repertorio')
+        .download(obra.ruta_musicxml);
+
+      if (error || !blob) {
+        throw new Error(error?.message || 'No se pudo descargar el archivo.');
+      }
+
+      const xmlString = await extractXmlFromBlob(blob, obra.ruta_musicxml);
+      await saveCachedScore({
+        obraId: obra.id,
+        version: obra.version,
+        xmlString,
+        cachedAt: Date.now(),
+      });
+
+      setCachedVersions((prev) => ({ ...prev, [obra.id]: obra.version }));
+    } catch (err) {
+      console.error('Error guardando offline:', err);
+      alert('No se pudo guardar la obra para ensayo offline.');
+    } finally {
+      setDownloadingId(null);
+    }
+  };
 
   const copiarCodigo = () => {
     navigator.clipboard.writeText(membresia.coro.codigo_invitacion);
@@ -200,7 +299,6 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
     try {
       let newFilePath: string | null = null;
 
-      // Subir archivo nuevo si se creó la obra o si se está reemplazando la partitura
       if (archivo) {
         const cleanName = archivo.name.replace(/[^a-zA-Z0-9._-]/g, '_');
         newFilePath = `${membresia.coro.id}/${Date.now()}_${cleanName}`;
@@ -216,7 +314,6 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
       }
 
       if (editingObra) {
-        // MODO EDICIÓN (+ incremento de versión si cambió la partitura)
         const payload: Record<string, unknown> = {
           titulo: titulo.trim(),
           compositor: compositor.trim() || null,
@@ -242,12 +339,10 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
           throw updateError;
         }
 
-        // Eliminar el archivo anterior del bucket si se subió nueva versión
         if (newFilePath && editingObra.ruta_musicxml) {
           await supabase.storage.from('repertorio').remove([editingObra.ruta_musicxml]);
         }
       } else {
-        // MODO CREACIÓN
         const { error: insertError } = await supabase.from('obras').insert({
           coro_id: membresia.coro.id,
           titulo: titulo.trim(),
@@ -290,11 +385,11 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
 
       if (deleteError) throw deleteError;
 
-      // Limpiar archivo en el bucket privado
       if (deletingObra.ruta_musicxml) {
         await supabase.storage.from('repertorio').remove([deletingObra.ruta_musicxml]);
       }
 
+      await deleteCachedScore(deletingObra.id);
       setDeletingObra(null);
       cargarDatos();
     } catch (err) {
@@ -305,7 +400,6 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
     }
   };
 
-  // Filtrado por pestaña
   const obrasFiltradas = obras.filter((o) => {
     const cod = o.estado?.codigo || 'estudio';
     if (filterTab === 'activas') return cod !== 'archivada';
@@ -339,6 +433,11 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                 <span className="truncate">
                   {membresia.cuerda.nombre} · {membresia.rol === 'director' ? 'Director' : 'Coreuta'}
                 </span>
+                {isOffline && (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold shrink-0">
+                    <WifiOff className="w-3 h-3" /> Offline
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -369,14 +468,15 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
             </p>
             <h2 className="text-2xl font-extrabold tracking-tight">Repertorio</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
-              Toca cualquier obra para abrir la Sala de Ensayo
+              Toca una obra para ensayar o descárgala para usarla sin internet
             </p>
           </div>
 
           {membresia.rol === 'director' && (
             <button
               onClick={openCreateModal}
-              className="hidden sm:inline-flex px-4 py-2.5 rounded-xl bg-accent hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-md shadow-amber-500/20 items-center gap-1.5 transition"
+              disabled={isOffline}
+              className="hidden sm:inline-flex px-4 py-2.5 rounded-xl bg-accent hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-md shadow-amber-500/20 items-center gap-1.5 transition disabled:opacity-40"
             >
               <Plus className="w-4 h-4" /> Subir obra
             </button>
@@ -435,89 +535,137 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
           </div>
         ) : (
           <div className="space-y-3">
-            {obrasFiltradas.map((obra) => (
-              <div
-                key={obra.id}
-                className="group w-full p-4 sm:p-5 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200/80 dark:border-white/10 shadow-sm hover:border-accent/60 hover:shadow-md transition flex items-center justify-between gap-3"
-              >
-                <button
-                  onClick={() => onSelectObra?.(obra)}
-                  className="min-w-0 flex-1 text-left"
+            {obrasFiltradas.map((obra) => {
+              const cachedVer = cachedVersions[obra.id];
+              const isDownloaded = cachedVer === obra.version;
+              const needsUpdate = typeof cachedVer === 'number' && cachedVer !== obra.version;
+              const isDownloading = downloadingId === obra.id;
+
+              return (
+                <div
+                  key={obra.id}
+                  className="group w-full p-4 sm:p-5 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200/80 dark:border-white/10 shadow-sm hover:border-accent/60 hover:shadow-md transition flex items-center justify-between gap-3"
                 >
-                  <div className="flex items-center gap-2 flex-wrap">
-                    <h3 className="font-bold text-base sm:text-lg tracking-tight truncate group-hover:text-accent transition">
-                      {obra.titulo}
-                    </h3>
-                    <span
-                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${getEstadoBadgeClass(
-                        obra.estado?.codigo
-                      )}`}
-                    >
-                      {obra.estado?.etiqueta || 'En estudio'}
-                    </span>
-                  </div>
-
-                  {obra.compositor && (
-                    <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {obra.compositor}
-                    </p>
-                  )}
-
-                  <div className="flex items-center gap-3 mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                    {obra.fecha_objetivo && (
-                      <span className="inline-flex items-center gap-1">
-                        <Calendar className="w-3.5 h-3.5 text-accent" />
-                        {obra.fecha_objetivo}
-                      </span>
-                    )}
-                    <span className="inline-flex items-center gap-1">
-                      <FileMusic className="w-3.5 h-3.5" />v{obra.version}
-                    </span>
-                  </div>
-                </button>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  {membresia.rol === 'director' && (
-                    <>
-                      <button
-                        onClick={() => setAnalyticsObra(obra)}
-                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition"
-                        title="Ver tiempos y afinación del coro"
-                      >
-                        <BarChart3 className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => openEditModal(obra)}
-                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition"
-                        title="Editar obra, estado o subir nueva versión"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() => setDeletingObra(obra)}
-                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-rose-500/15 hover:text-rose-500 transition"
-                        title="Eliminar obra"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </>
-                  )}
                   <button
                     onClick={() => onSelectObra?.(obra)}
-                    className="p-1.5 text-slate-400 group-hover:text-accent group-hover:translate-x-0.5 transition"
-                    aria-label="Abrir obra"
+                    className="min-w-0 flex-1 text-left"
                   >
-                    <ChevronRight className="w-5 h-5" />
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <h3 className="font-bold text-base sm:text-lg tracking-tight truncate group-hover:text-accent transition">
+                        {obra.titulo}
+                      </h3>
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${getEstadoBadgeClass(
+                          obra.estado?.codigo
+                        )}`}
+                      >
+                        {obra.estado?.etiqueta || 'En estudio'}
+                      </span>
+                    </div>
+
+                    {obra.compositor && (
+                      <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                        {obra.compositor}
+                      </p>
+                    )}
+
+                    <div className="flex items-center gap-3 mt-2.5 text-[11px] font-mono text-slate-500 dark:text-slate-400 flex-wrap">
+                      {obra.fecha_objetivo && (
+                        <span className="inline-flex items-center gap-1">
+                          <Calendar className="w-3.5 h-3.5 text-accent" />
+                          {obra.fecha_objetivo}
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1">
+                        <FileMusic className="w-3.5 h-3.5" />v{obra.version}
+                      </span>
+                      {isDownloaded && (
+                        <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400 font-sans font-semibold">
+                          <HardDriveDownload className="w-3.5 h-3.5" /> Offline
+                        </span>
+                      )}
+                      {needsUpdate && (
+                        <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 font-sans font-semibold">
+                          Nueva versión
+                        </span>
+                      )}
+                    </div>
                   </button>
+
+                  <div className="flex items-center gap-1 shrink-0">
+                    {/* Botón de descarga offline (para todos) */}
+                    <button
+                      onClick={() => handleToggleOfflineDownload(obra)}
+                      disabled={isDownloading}
+                      className={`p-2 rounded-xl transition ${
+                        isDownloaded
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                          : needsUpdate
+                          ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25'
+                          : 'bg-slate-100 dark:bg-white/5 text-slate-500 dark:text-slate-300 hover:bg-accent/15 hover:text-accent'
+                      }`}
+                      title={
+                        isDownloaded
+                          ? 'Guardada para ensayo offline (clic para quitar del dispositivo)'
+                          : needsUpdate
+                          ? 'Actualizar copia offline a la última versión'
+                          : 'Descargar para ensayar sin internet'
+                      }
+                    >
+                      {isDownloading ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : isDownloaded ? (
+                        <HardDriveDownload className="w-4 h-4" />
+                      ) : (
+                        <Download className="w-4 h-4" />
+                      )}
+                    </button>
+
+                    {membresia.rol === 'director' && (
+                      <>
+                        <button
+                          onClick={() => setAnalyticsObra(obra)}
+                          disabled={isOffline}
+                          className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition disabled:opacity-40"
+                          title="Ver tiempos y afinación del coro"
+                        >
+                          <BarChart3 className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => openEditModal(obra)}
+                          disabled={isOffline}
+                          className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition disabled:opacity-40"
+                          title="Editar obra, estado o subir nueva versión"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() => setDeletingObra(obra)}
+                          disabled={isOffline}
+                          className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-rose-500/15 hover:text-rose-500 transition disabled:opacity-40"
+                          title="Eliminar obra"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </>
+                    )}
+                    <button
+                      onClick={() => onSelectObra?.(obra)}
+                      className="p-1.5 text-slate-400 group-hover:text-accent group-hover:translate-x-0.5 transition"
+                      aria-label="Abrir obra"
+                    >
+                      <ChevronRight className="w-5 h-5" />
+                    </button>
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </main>
 
       {/* Botón flotante + en móvil (Solo Director) */}
-      {membresia.rol === 'director' && (
+      {membresia.rol === 'director' && !isOffline && (
         <button
           onClick={openCreateModal}
           className="sm:hidden fixed bottom-6 right-6 w-14 h-14 rounded-2xl bg-accent hover:bg-amber-400 text-slate-950 shadow-xl shadow-amber-500/30 flex items-center justify-center transition"

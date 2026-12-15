@@ -8,6 +8,7 @@ import { RepertoirePage, type Obra } from './pages/RepertoirePage';
 import { RehearsalRoomPage } from './pages/RehearsalRoomPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { Loader2 } from 'lucide-react';
+import { flushPendingSessions } from './lib/offlineStorage';
 
 function AppContent() {
   const { setTheme } = useTheme();
@@ -50,6 +51,18 @@ function AppContent() {
           setTheme(data.tema_preferido as 'light' | 'dark' | 'system');
         }
       });
+  }, [session?.user.id]);
+
+  // Sincronizar sesiones guardadas offline al iniciar o al recuperar señal
+  useEffect(() => {
+    if (!session?.user.id) return;
+    flushPendingSessions();
+
+    const handleOnline = () => {
+      flushPendingSessions();
+    };
+    window.addEventListener('online', handleOnline);
+    return () => window.removeEventListener('online', handleOnline);
   }, [session?.user.id]);
 
   if (loadingSession) {

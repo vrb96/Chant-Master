@@ -9,13 +9,15 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: 'autoUpdate',
+      includeAssets: ['pwa-192x192.png', 'pwa-512x512.png', 'apple-touch-icon.png'],
       manifest: {
         name: 'Chant Master',
         short_name: 'ChantMaster',
-        description: 'Ensayo coral multipista y partituras interactivas',
-        theme_color: '#1E293B',
-        background_color: '#F8F7F4',
+        description: 'Ensayo coral multipista y entrenador de afinación',
+        theme_color: '#0f172a',
+        background_color: '#090b10',
         display: 'standalone',
+        orientation: 'portrait',
         icons: [
           {
             src: '/pwa-192x192.png',
@@ -26,6 +28,7 @@ export default defineConfig({
             src: '/pwa-512x512.png',
             sizes: '512x512',
             type: 'image/png',
+            purpose: 'any maskable',
           },
         ],
       },

@@ -105,7 +105,7 @@ export const AuthPage: React.FC = () => {
         {/* Marca */}
         <div className="flex flex-col items-center text-center mb-6">
           <div className="w-14 h-14 rounded-2xl bg-accent/15 ring-1 ring-accent/30 flex items-center justify-center mb-3.5 shadow-sm">
-            <Music className="w-7 h-7 text-accent" />
+            <img src="/pwa-192x192.png" alt="Chant Master" className="w-14 h-14 rounded-2xl mb-3.5 shadow-md ring-1 ring-white/10"/>
           </div>
           <h1 className="text-2xl font-extrabold tracking-tight">Chant Master</h1>
           <p className="text-xs sm:text-sm text-slate-500 dark:text-slate-400 mt-1">

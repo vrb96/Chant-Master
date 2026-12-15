@@ -6,6 +6,11 @@ import { extractXmlFromBlob, parseMusicXML, type ParsedScore } from '../lib/musi
 import { ChoirAudioEngine } from '../lib/audioEngine';
 import { VocalPitchDetector } from '../lib/pitchDetector';
 import {
+  getCachedScore,
+  saveCachedScore,
+  saveOrQueueSession,
+} from '../lib/offlineStorage';
+import {
   PianoRollView,
   type PitchPoint,
   type LivePitchFeedback,
@@ -38,6 +43,8 @@ import {
   Award,
   ArrowRight,
   Sparkles,
+  WifiOff,
+  HardDriveDownload,
 } from 'lucide-react';
 
 interface RehearsalRoomPageProps {
@@ -67,6 +74,10 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentBeat, setCurrentBeat] = useState(0);
   const [aprendida, setAprendida] = useState(false);
+
+  // Estado offline / caché local
+  const [loadedFromCache, setLoadedFromCache] = useState(false);
+  const [isOffline, setIsOffline] = useState(!navigator.onLine);
 
   // Conteo previo y Bucle A-B
   const [countInEnabled, setCountInEnabled] = useState(true);
@@ -106,7 +117,19 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     measureErrors: new Map(),
   });
 
-  // 1. Descargar MusicXML del bucket privado y parsear
+  // Escuchar cambios de conexión en vivo
+  useEffect(() => {
+    const goOnline = () => setIsOffline(false);
+    const goOffline = () => setIsOffline(true);
+    window.addEventListener('online', goOnline);
+    window.addEventListener('offline', goOffline);
+    return () => {
+      window.removeEventListener('online', goOnline);
+      window.removeEventListener('offline', goOffline);
+    };
+  }, []);
+
+  // 1. Cargar MusicXML (primero desde caché local si coincide versión, sino desde Supabase)
   useEffect(() => {
     let cancelled = false;
     const engine = new ChoirAudioEngine();
@@ -117,15 +140,41 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
         setLoading(true);
         setErrorMsg(null);
 
-        const { data: blob, error } = await supabase.storage
-          .from('repertorio')
-          .download(obra.ruta_musicxml);
+        let xmlString: string | null = null;
+        const cached = await getCachedScore(obra.id);
 
-        if (error || !blob) {
-          throw new Error(error?.message || 'No se pudo descargar la partitura.');
+        if (cached && cached.version === obra.version) {
+          xmlString = cached.xmlString;
+          setLoadedFromCache(true);
+        } else {
+          try {
+            const { data: blob, error } = await supabase.storage
+              .from('repertorio')
+              .download(obra.ruta_musicxml);
+
+            if (error || !blob) {
+              throw new Error(error?.message || 'No se pudo descargar la partitura.');
+            }
+
+            xmlString = await extractXmlFromBlob(blob, obra.ruta_musicxml);
+            await saveCachedScore({
+              obraId: obra.id,
+              version: obra.version,
+              xmlString,
+              cachedAt: Date.now(),
+            });
+            setLoadedFromCache(false);
+          } catch (downloadErr) {
+            // Si estamos sin señal pero había una versión anterior en caché, usarla
+            if (cached) {
+              xmlString = cached.xmlString;
+              setLoadedFromCache(true);
+            } else {
+              throw downloadErr;
+            }
+          }
         }
 
-        const xmlString = await extractXmlFromBlob(blob, obra.ruta_musicxml);
         const parsed = parseMusicXML(xmlString);
 
         if (cancelled) return;
@@ -155,14 +204,16 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
         });
         setVolumes(initVols);
 
-        const { data: prog } = await supabase
-          .from('progreso_usuario_obra')
-          .select('linea_aprendida')
-          .eq('miembro_id', membresia.id)
-          .eq('obra_id', obra.id)
-          .maybeSingle();
+        if (navigator.onLine) {
+          const { data: prog } = await supabase
+            .from('progreso_usuario_obra')
+            .select('linea_aprendida')
+            .eq('miembro_id', membresia.id)
+            .eq('obra_id', obra.id)
+            .maybeSingle();
 
-        if (prog) setAprendida(prog.linea_aprendida);
+          if (prog && !cancelled) setAprendida(prog.linea_aprendida);
+        }
       } catch (err: unknown) {
         if (!cancelled) {
           setErrorMsg(err instanceof Error ? err.message : 'Error al procesar la partitura.');
@@ -181,7 +232,7 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
       engine.dispose();
       wakeLockRef.current?.release().catch(() => {});
     };
-  }, [obra.id, obra.ruta_musicxml, membresia.id, membresia.cuerda.codigo]);
+  }, [obra.id, obra.ruta_musicxml, obra.version, membresia.id, membresia.cuerda.codigo]);
 
   // Sincronizar el cursor de OSMD usando el mapa exacto de pasos
   const syncOsmdCursorToBeat = (targetBeat: number) => {
@@ -321,7 +372,7 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     }
   }, [loopEnabled, loopStartMeasure, loopEndMeasure, score]);
 
-  // 5. Registro de sesiones en Supabase
+  // 5. Registro de sesiones (con cola offline automática si se corta la señal)
   const registrarTiempoEnsayo = async () => {
     if (!playStartTimeRef.current) return;
     const segundos = Math.round((Date.now() - playStartTimeRef.current) / 1000);
@@ -329,24 +380,14 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
 
     if (segundos < 3) return;
 
-    const { data: progreso } = await supabase
-      .from('progreso_usuario_obra')
-      .upsert(
-        { miembro_id: membresia.id, obra_id: obra.id, ultimo_acceso: new Date().toISOString() },
-        { onConflict: 'miembro_id,obra_id' }
-      )
-      .select('id')
-      .single();
-
-    if (progreso) {
-      await supabase.from('sesiones_ensayo').insert({
-        progreso_id: progreso.id,
-        modo: studyMode,
-        segundos_activos: segundos,
-        compas_inicio: loopEnabled ? loopStartMeasure : null,
-        compas_fin: loopEnabled ? loopEndMeasure : null,
-      });
-    }
+    await saveOrQueueSession({
+      miembroId: membresia.id,
+      obraId: obra.id,
+      modo: studyMode,
+      segundosActivos: segundos,
+      compasInicio: loopEnabled ? loopStartMeasure : null,
+      compasFin: loopEnabled ? loopEndMeasure : null,
+    });
   };
 
   const registrarSesionAfinacion = async (
@@ -355,25 +396,15 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     endMeasure: number,
     segundos: number
   ) => {
-    const { data: progreso } = await supabase
-      .from('progreso_usuario_obra')
-      .upsert(
-        { miembro_id: membresia.id, obra_id: obra.id, ultimo_acceso: new Date().toISOString() },
-        { onConflict: 'miembro_id,obra_id' }
-      )
-      .select('id')
-      .single();
-
-    if (progreso) {
-      await supabase.from('sesiones_ensayo').insert({
-        progreso_id: progreso.id,
-        modo: studyMode,
-        segundos_activos: Math.max(1, Math.round(segundos)),
-        compas_inicio: startMeasure,
-        compas_fin: endMeasure,
-        precision_afinacion: accuracy,
-      });
-    }
+    await saveOrQueueSession({
+      miembroId: membresia.id,
+      obraId: obra.id,
+      modo: studyMode,
+      segundosActivos: Math.max(1, Math.round(segundos)),
+      compasInicio: startMeasure,
+      compasFin: endMeasure,
+      precisionAfinacion: accuracy,
+    });
   };
 
   // Controles de reproducción
@@ -456,6 +487,7 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   const handleToggleAprendida = async () => {
     const nuevoEstado = !aprendida;
     setAprendida(nuevoEstado);
+    if (!navigator.onLine) return;
     await supabase.from('progreso_usuario_obra').upsert(
       {
         miembro_id: membresia.id,
@@ -687,8 +719,17 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
               <h1 className="font-bold text-sm sm:text-base tracking-tight truncate">
                 {obra.titulo}
               </h1>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                {obra.compositor || 'Sala de Ensayo'}
+              <p className="text-xs text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
+                <span className="truncate">{obra.compositor || 'Sala de Ensayo'}</span>
+                {isOffline ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[10px] font-bold shrink-0">
+                    <WifiOff className="w-3 h-3" /> Offline
+                  </span>
+                ) : loadedFromCache ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[10px] font-bold shrink-0">
+                    <HardDriveDownload className="w-3 h-3" /> En dispositivo
+                  </span>
+                ) : null}
               </p>
             </div>
           </div>
