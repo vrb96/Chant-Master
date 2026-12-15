@@ -4,13 +4,15 @@ import { supabase } from './lib/supabase';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthPage } from './pages/AuthPage';
 import { ChoirsPage, type MembresiaCoro } from './pages/ChoirsPage';
-import { RepertoirePage } from './pages/RepertoirePage';
+import { RepertoirePage, type Obra } from './pages/RepertoirePage';
+import { RehearsalRoomPage } from './pages/RehearsalRoomPage';
 import { Loader2 } from 'lucide-react';
 
 function AppContent() {
   const [session, setSession] = useState<Session | null>(null);
   const [loadingSession, setLoadingSession] = useState(true);
   const [activeChoir, setActiveChoir] = useState<MembresiaCoro | null>(null);
+  const [activeObra, setActiveObra] = useState<Obra | null>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data: { session } }) => {
@@ -20,7 +22,10 @@ function AppContent() {
 
     const { data: { subscription } } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
-      if (!session) setActiveChoir(null);
+      if (!session) {
+        setActiveChoir(null);
+        setActiveObra(null);
+      }
     });
 
     return () => subscription.unsubscribe();
@@ -38,8 +43,24 @@ function AppContent() {
     return <AuthPage />;
   }
 
+  if (activeChoir && activeObra) {
+    return (
+      <RehearsalRoomPage
+        membresia={activeChoir}
+        obra={activeObra}
+        onBack={() => setActiveObra(null)}
+      />
+    );
+  }
+
   if (activeChoir) {
-    return <RepertoirePage membresia={activeChoir} onBack={() => setActiveChoir(null)} />;
+    return (
+      <RepertoirePage
+        membresia={activeChoir}
+        onBack={() => setActiveChoir(null)}
+        onSelectObra={setActiveObra}
+      />
+    );
   }
 
   return <ChoirsPage userId={session.user.id} onSelectChoir={setActiveChoir} />;

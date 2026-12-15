@@ -1,0 +1,534 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { OpenSheetMusicDisplay } from 'opensheetmusicdisplay';
+import { supabase } from '../lib/supabase';
+import { useTheme } from '../context/ThemeContext';
+import { extractXmlFromBlob, parseMusicXML, type ParsedScore } from '../lib/musicxmlParser';
+import { ChoirAudioEngine } from '../lib/audioEngine';
+import { PianoRollView } from '../components/PianoRollView';
+import type { MembresiaCoro } from './ChoirsPage';
+import type { Obra } from './RepertoirePage';
+import {
+  ArrowLeft,
+  Play,
+  Pause,
+  RotateCcw,
+  Volume2,
+  VolumeX,
+  Users,
+  User,
+  Music,
+  Sliders,
+  CheckCircle2,
+  Loader2,
+  AlertTriangle,
+  Radio,
+} from 'lucide-react';
+
+interface RehearsalRoomPageProps {
+  membresia: MembresiaCoro;
+  obra: Obra;
+  onBack: () => void;
+}
+
+export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
+  membresia,
+  obra,
+  onBack,
+}) => {
+  const { resolvedTheme } = useTheme();
+  const [score, setScore] = useState<ParsedScore | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Controles de estudio
+  const [viewMode, setViewMode] = useState<'pianoroll' | 'sheet'>('pianoroll');
+  const [studyMode, setStudyMode] = useState<'individual' | 'ensamble'>('individual');
+  const [activePartId, setActivePartId] = useState<string>('');
+  const [volumes, setVolumes] = useState<Record<string, number>>({});
+  const [speed, setSpeed] = useState<number>(1.0);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [currentBeat, setCurrentBeat] = useState(0);
+  const [aprendida, setAprendida] = useState(false);
+
+  // Referencias
+  const engineRef = useRef<ChoirAudioEngine | null>(null);
+  const osmdContainerRef = useRef<HTMLDivElement | null>(null);
+  const osmdInstanceRef = useRef<OpenSheetMusicDisplay | null>(null);
+  const wakeLockRef = useRef<WakeLockSentinel | null>(null);
+  const playStartTimeRef = useRef<number | null>(null);
+
+  // 1. Descargar MusicXML del bucket privado y parsear
+  useEffect(() => {
+    let cancelled = false;
+    const engine = new ChoirAudioEngine();
+    engineRef.current = engine;
+
+    const loadObra = async () => {
+      try {
+        setLoading(true);
+        setErrorMsg(null);
+
+        const { data: blob, error } = await supabase.storage
+          .from('repertorio')
+          .download(obra.ruta_musicxml);
+
+        if (error || !blob) {
+          throw new Error(error?.message || 'No se pudo descargar la partitura.');
+        }
+
+        const xmlString = await extractXmlFromBlob(blob, obra.ruta_musicxml);
+        const parsed = parseMusicXML(xmlString);
+
+        if (cancelled) return;
+
+        setScore(parsed);
+        engine.load(parsed.parts, parsed.tempoBpm, parsed.totalBeats);
+        engine.onBeatUpdate = (beat) => setCurrentBeat(beat);
+        engine.onEnded = () => setIsPlaying(false);
+
+        // Elegir automáticamente la cuerda del usuario si existe en la obra
+        const matched =
+          parsed.parts.find((p) => p.cuerdaCodigo === membresia.cuerda.codigo) || parsed.parts[0];
+        const initialPartId = matched?.id || '';
+        setActivePartId(initialPartId);
+
+        // Volúmenes iniciales (Modo 'Mi Voz Sola' por defecto)
+        const initVols: Record<string, number> = {};
+        parsed.parts.forEach((p) => {
+          const vol = p.id === initialPartId ? 1.0 : 0.0;
+          initVols[p.id] = vol;
+          engine.setPartVolume(p.id, vol);
+        });
+        setVolumes(initVols);
+
+        // Consultar si el usuario ya marcó esta obra como aprendida
+        const { data: prog } = await supabase
+          .from('progreso_usuario_obra')
+          .select('linea_aprendida')
+          .eq('miembro_id', membresia.id)
+          .eq('obra_id', obra.id)
+          .maybeSingle();
+
+        if (prog) setAprendida(prog.linea_aprendida);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setErrorMsg(err instanceof Error ? err.message : 'Error al procesar la partitura.');
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    };
+
+    loadObra();
+
+    return () => {
+      cancelled = true;
+      engine.dispose();
+      wakeLockRef.current?.release().catch(() => {});
+    };
+  }, [obra.id, obra.ruta_musicxml, membresia.id, membresia.cuerda.codigo]);
+
+  // 2. Renderizar partitura OSMD cuando el usuario abre la vista 'sheet'
+  useEffect(() => {
+    if (viewMode !== 'sheet' || !score || !osmdContainerRef.current) return;
+
+    const renderSheet = async () => {
+      try {
+        if (!osmdInstanceRef.current) {
+          osmdInstanceRef.current = new OpenSheetMusicDisplay(osmdContainerRef.current!, {
+            autoResize: true,
+            drawTitle: false,
+            drawComposer: false,
+          });
+        }
+        await osmdInstanceRef.current.load(score.xmlString);
+        osmdInstanceRef.current.render();
+      } catch (e) {
+        console.error('Error renderizando partitura:', e);
+      }
+    };
+
+    renderSheet();
+  }, [viewMode, score]);
+
+  // 3. Screen Wake Lock (evita que se apague la pantalla del celular en Play)
+  useEffect(() => {
+    const toggleWakeLock = async () => {
+      if (isPlaying && 'wakeLock' in navigator) {
+        try {
+          wakeLockRef.current = await navigator.wakeLock.request('screen');
+        } catch {
+          // Navegador sin permiso o batería baja
+        }
+      } else if (!isPlaying && wakeLockRef.current) {
+        wakeLockRef.current.release().catch(() => {});
+        wakeLockRef.current = null;
+      }
+    };
+    toggleWakeLock();
+  }, [isPlaying]);
+
+  // 4. Registrar segundos activos de ensayo al pausar
+  const registrarTiempoEnsayo = async () => {
+    if (!playStartTimeRef.current) return;
+    const segundos = Math.round((Date.now() - playStartTimeRef.current) / 1000);
+    playStartTimeRef.current = null;
+
+    if (segundos < 3) return;
+
+    const { data: progreso } = await supabase
+      .from('progreso_usuario_obra')
+      .upsert(
+        { miembro_id: membresia.id, obra_id: obra.id, ultimo_acceso: new Date().toISOString() },
+        { onConflict: 'miembro_id,obra_id' }
+      )
+      .select('id')
+      .single();
+
+    if (progreso) {
+      await supabase.from('sesiones_ensayo').insert({
+        progreso_id: progreso.id,
+        modo: studyMode,
+        segundos_activos: segundos,
+      });
+    }
+  };
+
+  const handleTogglePlay = () => {
+    if (!engineRef.current) return;
+    if (isPlaying) {
+      engineRef.current.pause();
+      setIsPlaying(false);
+      registrarTiempoEnsayo();
+    } else {
+      playStartTimeRef.current = Date.now();
+      engineRef.current.play();
+      setIsPlaying(true);
+    }
+  };
+
+  const handleRestart = () => {
+    engineRef.current?.seek(0);
+  };
+
+  const handleChangeStudyMode = (newMode: 'individual' | 'ensamble') => {
+    setStudyMode(newMode);
+    if (!score || !engineRef.current) return;
+
+    const updated: Record<string, number> = {};
+    score.parts.forEach((p) => {
+      const vol =
+        newMode === 'individual'
+          ? p.id === activePartId
+            ? 1.0
+            : 0.0
+          : p.id === activePartId
+          ? 1.0
+          : 0.55;
+      updated[p.id] = vol;
+      engineRef.current!.setPartVolume(p.id, vol);
+    });
+    setVolumes(updated);
+  };
+
+  const handleSelectActivePart = (partId: string) => {
+    setActivePartId(partId);
+    if (!score || !engineRef.current) return;
+
+    const updated: Record<string, number> = {};
+    score.parts.forEach((p) => {
+      const vol =
+        studyMode === 'individual'
+          ? p.id === partId
+            ? 1.0
+            : 0.0
+          : p.id === partId
+          ? 1.0
+          : 0.55;
+      updated[p.id] = vol;
+      engineRef.current!.setPartVolume(p.id, vol);
+    });
+    setVolumes(updated);
+  };
+
+  const handlePartVolume = (partId: string, vol: number) => {
+    setVolumes((prev) => ({ ...prev, [partId]: vol }));
+    engineRef.current?.setPartVolume(partId, vol);
+  };
+
+  const handleSpeedChange = (newSpeed: number) => {
+    setSpeed(newSpeed);
+    engineRef.current?.setSpeed(newSpeed);
+  };
+
+  const handleDiapason = () => {
+    if (!score || !engineRef.current) return;
+    const part = score.parts.find((p) => p.id === activePartId);
+    const nextNote = part?.notes.find((n) => n.startBeat >= currentBeat - 0.1) || part?.notes[0];
+    if (nextNote) {
+      engineRef.current.playReferencePitch(nextNote.midi);
+    }
+  };
+
+  const handleToggleAprendida = async () => {
+    const nuevoEstado = !aprendida;
+    setAprendida(nuevoEstado);
+    await supabase.from('progreso_usuario_obra').upsert(
+      {
+        miembro_id: membresia.id,
+        obra_id: obra.id,
+        linea_aprendida: nuevoEstado,
+        fecha_completado: nuevoEstado ? new Date().toISOString() : null,
+        ultimo_acceso: new Date().toISOString(),
+      },
+      { onConflict: 'miembro_id,obra_id' }
+    );
+  };
+
+  const progressPct = score && score.totalBeats > 0 ? (currentBeat / score.totalBeats) * 100 : 0;
+
+  return (
+    <div className="min-h-screen bg-canvas-light dark:bg-canvas-dark text-slate-900 dark:text-slate-100 pb-10">
+      {/* Header */}
+      <header className="sticky top-0 z-20 bg-primary text-white px-4 py-3 shadow-md flex items-center justify-between gap-2">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            onClick={() => {
+              if (isPlaying) {
+                engineRef.current?.pause();
+                registrarTiempoEnsayo();
+              }
+              onBack();
+            }}
+            className="p-1.5 rounded-lg hover:bg-white/10 transition shrink-0"
+          >
+            <ArrowLeft className="w-5 h-5" />
+          </button>
+          <div className="min-w-0">
+            <h1 className="font-bold text-sm sm:text-base truncate">{obra.titulo}</h1>
+            <p className="text-xs text-slate-300 truncate">{obra.compositor || 'Sala de Ensayo'}</p>
+          </div>
+        </div>
+
+        <button
+          onClick={handleToggleAprendida}
+          className={`px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition shrink-0 ${
+            aprendida
+              ? 'bg-emerald-500 text-white'
+              : 'bg-white/10 hover:bg-white/20 text-slate-200'
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          {aprendida ? 'Aprendida' : 'Marcar lista'}
+        </button>
+      </header>
+
+      <main className="max-w-4xl mx-auto p-4 space-y-4">
+        {loading ? (
+          <div className="flex flex-col items-center justify-center py-24 gap-3">
+            <Loader2 className="w-9 h-9 animate-spin text-accent" />
+            <p className="text-sm text-slate-500">Cargando partitura y preparando voces...</p>
+          </div>
+        ) : errorMsg || !score ? (
+          <div className="p-6 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-center space-y-2">
+            <AlertTriangle className="w-10 h-10 text-rose-500 mx-auto" />
+            <h2 className="font-bold text-rose-600 dark:text-rose-400">No se pudo abrir la obra</h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">{errorMsg}</p>
+          </div>
+        ) : (
+          <>
+            {/* Notas del Director (si existen) */}
+            {obra.notas_director && (
+              <div className="p-3.5 rounded-xl bg-accent/10 border border-accent/25 text-sm">
+                <span className="font-semibold text-accent dark:text-accent-dark">Nota del director: </span>
+                <span>{obra.notas_director}</span>
+              </div>
+            )}
+
+            {/* Barra de Selector Dual: Guía Visual vs Partitura + Modo Voz Sola vs Ensamble */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* Vista */}
+              <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800">
+                <button
+                  onClick={() => setViewMode('pianoroll')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                    viewMode === 'pianoroll'
+                      ? 'bg-surface-light dark:bg-surface-dark text-accent shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Sliders className="w-3.5 h-3.5" /> Guía Visual
+                </button>
+                <button
+                  onClick={() => setViewMode('sheet')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                    viewMode === 'sheet'
+                      ? 'bg-surface-light dark:bg-surface-dark text-accent shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Music className="w-3.5 h-3.5" /> Partitura
+                </button>
+              </div>
+
+              {/* Metodología 2 pasos: Mi Voz Sola vs Ensamble */}
+              <div className="inline-flex p-1 rounded-xl bg-slate-200/70 dark:bg-slate-800">
+                <button
+                  onClick={() => handleChangeStudyMode('individual')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                    studyMode === 'individual'
+                      ? 'bg-accent text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <User className="w-3.5 h-3.5" /> Mi Voz Sola
+                </button>
+                <button
+                  onClick={() => handleChangeStudyMode('ensamble')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition ${
+                    studyMode === 'ensamble'
+                      ? 'bg-accent text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Users className="w-3.5 h-3.5" /> Ensamble
+                </button>
+              </div>
+            </div>
+
+            {/* VISOR PRINCIPAL */}
+            {viewMode === 'pianoroll' ? (
+              <PianoRollView
+                parts={score.parts}
+                activePartId={activePartId}
+                mode={studyMode}
+                currentBeat={currentBeat}
+                isDark={resolvedTheme === 'dark'}
+              />
+            ) : (
+              <div className="w-full max-h-[55vh] overflow-y-auto rounded-2xl bg-[#F8F7F4] text-slate-900 p-3 border border-slate-200 shadow-inner">
+                <div ref={osmdContainerRef} />
+              </div>
+            )}
+
+            {/* CONSOLA DE REPRODUCCIÓN */}
+            <div className="p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+              {/* Barra de progreso deslizable */}
+              <div className="space-y-1">
+                <input
+                  type="range"
+                  min={0}
+                  max={score.totalBeats || 1}
+                  step={0.25}
+                  value={currentBeat}
+                  onChange={(e) => engineRef.current?.seek(parseFloat(e.target.value))}
+                  className="w-full accent-accent cursor-pointer"
+                />
+                <div className="flex justify-between text-xs text-slate-500">
+                  <span>Tiempo {Math.floor(currentBeat)}</span>
+                  <span>{Math.round(progressPct)}%</span>
+                </div>
+              </div>
+
+              {/* Botones centrales */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={handleRestart}
+                    className="p-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-accent transition"
+                    title="Volver al inicio"
+                  >
+                    <RotateCcw className="w-5 h-5" />
+                  </button>
+
+                  <button
+                    onClick={handleTogglePlay}
+                    className="px-6 py-2.5 rounded-xl bg-accent hover:bg-amber-600 text-white font-semibold shadow-md flex items-center gap-2 transition"
+                  >
+                    {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                    {isPlaying ? 'Pausar' : 'Ensayar'}
+                  </button>
+
+                  <button
+                    onClick={handleDiapason}
+                    className="px-3 py-2.5 rounded-xl border border-slate-200 dark:border-slate-700 hover:border-accent text-xs font-semibold flex items-center gap-1.5 transition"
+                    title="Escuchar nota de entrada de mi voz"
+                  >
+                    <Radio className="w-4 h-4 text-accent" />
+                    Nota guía
+                  </button>
+                </div>
+
+                {/* Selector de velocidad sin cambiar afinación */}
+                <div className="flex items-center gap-1.5">
+                  {[0.7, 0.85, 1.0].map((spd) => (
+                    <button
+                      key={spd}
+                      onClick={() => handleSpeedChange(spd)}
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-bold transition ${
+                        speed === spd
+                          ? 'bg-primary text-white dark:bg-accent'
+                          : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      {spd}x
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* MEZCLADOR DE CUERDAS (SATB) */}
+            <div className="p-4 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200 dark:border-slate-800 shadow-sm space-y-3">
+              <h3 className="text-sm font-bold">Cuerdas de la obra</h3>
+              <div className="space-y-2.5">
+                {score.parts.map((part) => {
+                  const vol = volumes[part.id] ?? 0;
+                  const isSelected = part.id === activePartId;
+
+                  return (
+                    <div
+                      key={part.id}
+                      className={`p-2.5 rounded-xl border transition flex items-center gap-3 ${
+                        isSelected
+                          ? 'border-accent bg-accent/5'
+                          : 'border-slate-200 dark:border-slate-800'
+                      }`}
+                    >
+                      <button
+                        onClick={() => handleSelectActivePart(part.id)}
+                        className="px-2.5 py-1 rounded-lg text-xs font-bold text-white shrink-0"
+                        style={{ backgroundColor: part.colorHex }}
+                        title="Seleccionar como mi voz principal"
+                      >
+                        {part.name}
+                      </button>
+
+                      <button
+                        onClick={() => handlePartVolume(part.id, vol > 0 ? 0 : 0.8)}
+                        className="p-1 text-slate-500 hover:text-accent"
+                        aria-label="Silenciar o activar cuerda"
+                      >
+                        {vol > 0 ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 text-slate-400" />}
+                      </button>
+
+                      <input
+                        type="range"
+                        min={0}
+                        max={1}
+                        step={0.05}
+                        value={vol}
+                        onChange={(e) => handlePartVolume(part.id, parseFloat(e.target.value))}
+                        className="flex-1 accent-accent cursor-pointer"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
+      </main>
+    </div>
+  );
+};
