@@ -15,7 +15,17 @@ import {
   X,
   ChevronRight,
   BarChart3,
+  Pencil,
+  Trash2,
+  Archive,
+  AlertTriangle,
 } from 'lucide-react';
+
+export interface EstadoObra {
+  id: number;
+  codigo: string;
+  etiqueta: string;
+}
 
 export interface Obra {
   id: string;
@@ -25,6 +35,7 @@ export interface Obra {
   notas_director: string | null;
   fecha_objetivo: string | null;
   version: number;
+  estado_id: number;
   estado: {
     codigo: string;
     etiqueta: string;
@@ -37,59 +48,114 @@ interface RepertoirePageProps {
   onSelectObra?: (obra: Obra) => void;
 }
 
+type FilterTab = 'activas' | 'estudio' | 'ensamble' | 'archivada';
+
+function getEstadoBadgeClass(codigo?: string): string {
+  if (codigo === 'ensamble') {
+    return 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 ring-1 ring-emerald-500/25';
+  }
+  if (codigo === 'archivada') {
+    return 'bg-slate-500/15 text-slate-600 dark:text-slate-400 ring-1 ring-slate-500/20';
+  }
+  return 'bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/20';
+}
+
 export const RepertoirePage: React.FC<RepertoirePageProps> = ({
   membresia,
   onBack,
   onSelectObra,
 }) => {
   const [obras, setObras] = useState<Obra[]>([]);
+  const [estados, setEstados] = useState<EstadoObra[]>([]);
+  const [filterTab, setFilterTab] = useState<FilterTab>('activas');
   const [loading, setLoading] = useState(true);
   const [copied, setCopied] = useState(false);
-  const [analyticsObra, setAnalyticsObra] = useState<Obra | null>(null);
 
-  // Estados del modal de nueva obra (Solo Director)
+  // Modales del Director
+  const [analyticsObra, setAnalyticsObra] = useState<Obra | null>(null);
   const [showModal, setShowModal] = useState(false);
+  const [editingObra, setEditingObra] = useState<Obra | null>(null);
+  const [deletingObra, setDeletingObra] = useState<Obra | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+
+  // Campos del formulario (Crear / Editar)
   const [titulo, setTitulo] = useState('');
   const [compositor, setCompositor] = useState('');
   const [notasDirector, setNotasDirector] = useState('');
   const [fechaObjetivo, setFechaObjetivo] = useState('');
+  const [estadoId, setEstadoId] = useState<number>(1);
   const [archivo, setArchivo] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const cargarObras = async () => {
+  const cargarDatos = async () => {
     setLoading(true);
-    const { data, error } = await supabase
-      .from('obras')
-      .select(`
-        id,
-        titulo,
-        compositor,
-        ruta_musicxml,
-        notas_director,
-        fecha_objetivo,
-        version,
-        estado:estados_obra_catalogo ( codigo, etiqueta )
-      `)
-      .eq('coro_id', membresia.coro.id)
-      .order('creado_en', { ascending: false });
+    const [obrasRes, estadosRes] = await Promise.all([
+      supabase
+        .from('obras')
+        .select(`
+          id,
+          titulo,
+          compositor,
+          ruta_musicxml,
+          notas_director,
+          fecha_objetivo,
+          version,
+          estado_id,
+          estado:estados_obra_catalogo ( codigo, etiqueta )
+        `)
+        .eq('coro_id', membresia.coro.id)
+        .order('creado_en', { ascending: false }),
+      supabase
+        .from('estados_obra_catalogo')
+        .select('id, codigo, etiqueta')
+        .order('id', { ascending: true }),
+    ]);
 
-    if (error) {
-      console.error('Error cargando obras:', error);
-    } else if (data) {
-      setObras(data as unknown as Obra[]);
+    if (obrasRes.error) {
+      console.error('Error cargando obras:', obrasRes.error);
+    } else if (obrasRes.data) {
+      setObras(obrasRes.data as unknown as Obra[]);
+    }
+
+    if (!estadosRes.error && estadosRes.data) {
+      setEstados(estadosRes.data as EstadoObra[]);
     }
     setLoading(false);
   };
 
   useEffect(() => {
-    cargarObras();
+    cargarDatos();
   }, [membresia.coro.id]);
 
   const copiarCodigo = () => {
     navigator.clipboard.writeText(membresia.coro.codigo_invitacion);
     setCopied(true);
     setTimeout(() => setCopied(false), 2000);
+  };
+
+  const openCreateModal = () => {
+    setEditingObra(null);
+    setTitulo('');
+    setCompositor('');
+    setNotasDirector('');
+    setFechaObjetivo('');
+    setEstadoId(estados[0]?.id || 1);
+    setArchivo(null);
+    setErrorMsg(null);
+    setShowModal(true);
+  };
+
+  const openEditModal = (obra: Obra) => {
+    setEditingObra(obra);
+    setTitulo(obra.titulo);
+    setCompositor(obra.compositor || '');
+    setNotasDirector(obra.notas_director || '');
+    setFechaObjetivo(obra.fecha_objetivo || '');
+    setEstadoId(obra.estado_id || 1);
+    setArchivo(null);
+    setErrorMsg(null);
+    setShowModal(true);
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -111,12 +177,12 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
 
     setErrorMsg(null);
     setArchivo(file);
-    if (!titulo) {
+    if (!titulo && !editingObra) {
       setTitulo(file.name.replace(/\.(mxl|xml|musicxml)$/i, '').replace(/[_-]/g, ' '));
     }
   };
 
-  const handleSubirObra = async (e: React.FormEvent) => {
+  const handleGuardarObra = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
 
@@ -124,7 +190,7 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
       setErrorMsg('Escribe el título de la obra.');
       return;
     }
-    if (!archivo) {
+    if (!editingObra && !archivo) {
       setErrorMsg('Selecciona el archivo MusicXML (.mxl o .xml).');
       return;
     }
@@ -132,43 +198,121 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
     setSubmitting(true);
 
     try {
-      const cleanName = archivo.name.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const filePath = `${membresia.coro.id}/${Date.now()}_${cleanName}`;
+      let newFilePath: string | null = null;
 
-      const { error: uploadError } = await supabase.storage
-        .from('repertorio')
-        .upload(filePath, archivo, {
-          cacheControl: '3600',
-          upsert: false,
+      // Subir archivo nuevo si se creó la obra o si se está reemplazando la partitura
+      if (archivo) {
+        const cleanName = archivo.name.replace(/[^a-zA-Z0-9._-]/g, '_');
+        newFilePath = `${membresia.coro.id}/${Date.now()}_${cleanName}`;
+
+        const { error: uploadError } = await supabase.storage
+          .from('repertorio')
+          .upload(newFilePath, archivo, {
+            cacheControl: '3600',
+            upsert: false,
+          });
+
+        if (uploadError) throw uploadError;
+      }
+
+      if (editingObra) {
+        // MODO EDICIÓN (+ incremento de versión si cambió la partitura)
+        const payload: Record<string, unknown> = {
+          titulo: titulo.trim(),
+          compositor: compositor.trim() || null,
+          notas_director: notasDirector.trim() || null,
+          fecha_objetivo: fechaObjetivo || null,
+          estado_id: estadoId,
+        };
+
+        if (newFilePath) {
+          payload.ruta_musicxml = newFilePath;
+          payload.version = editingObra.version + 1;
+        }
+
+        const { error: updateError } = await supabase
+          .from('obras')
+          .update(payload)
+          .eq('id', editingObra.id);
+
+        if (updateError) {
+          if (newFilePath) {
+            await supabase.storage.from('repertorio').remove([newFilePath]);
+          }
+          throw updateError;
+        }
+
+        // Eliminar el archivo anterior del bucket si se subió nueva versión
+        if (newFilePath && editingObra.ruta_musicxml) {
+          await supabase.storage.from('repertorio').remove([editingObra.ruta_musicxml]);
+        }
+      } else {
+        // MODO CREACIÓN
+        const { error: insertError } = await supabase.from('obras').insert({
+          coro_id: membresia.coro.id,
+          titulo: titulo.trim(),
+          compositor: compositor.trim() || null,
+          ruta_musicxml: newFilePath!,
+          notas_director: notasDirector.trim() || null,
+          fecha_objetivo: fechaObjetivo || null,
+          estado_id: estadoId,
         });
 
-      if (uploadError) throw uploadError;
-
-      const { error: insertError } = await supabase.from('obras').insert({
-        coro_id: membresia.coro.id,
-        titulo: titulo.trim(),
-        compositor: compositor.trim() || null,
-        ruta_musicxml: filePath,
-        notas_director: notasDirector.trim() || null,
-        fecha_objetivo: fechaObjetivo || null,
-      });
-
-      if (insertError) throw insertError;
+        if (insertError) {
+          if (newFilePath) {
+            await supabase.storage.from('repertorio').remove([newFilePath]);
+          }
+          throw insertError;
+        }
+      }
 
       setShowModal(false);
-      setTitulo('');
-      setCompositor('');
-      setNotasDirector('');
-      setFechaObjetivo('');
+      setEditingObra(null);
       setArchivo(null);
-      cargarObras();
-    } catch (err: any) {
+      cargarDatos();
+    } catch (err: unknown) {
       console.error(err);
-      setErrorMsg(err.message || 'Error al subir la obra.');
+      setErrorMsg(err instanceof Error ? err.message : 'Error al guardar la obra.');
     } finally {
       setSubmitting(false);
     }
   };
+
+  const handleConfirmDelete = async () => {
+    if (!deletingObra) return;
+    setIsDeleting(true);
+
+    try {
+      const { error: deleteError } = await supabase
+        .from('obras')
+        .delete()
+        .eq('id', deletingObra.id);
+
+      if (deleteError) throw deleteError;
+
+      // Limpiar archivo en el bucket privado
+      if (deletingObra.ruta_musicxml) {
+        await supabase.storage.from('repertorio').remove([deletingObra.ruta_musicxml]);
+      }
+
+      setDeletingObra(null);
+      cargarDatos();
+    } catch (err) {
+      console.error('Error eliminando obra:', err);
+      alert('No se pudo eliminar la obra. Intenta nuevamente.');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  // Filtrado por pestaña
+  const obrasFiltradas = obras.filter((o) => {
+    const cod = o.estado?.codigo || 'estudio';
+    if (filterTab === 'activas') return cod !== 'archivada';
+    return cod === filterTab;
+  });
+
+  const countArchivadas = obras.filter((o) => o.estado?.codigo === 'archivada').length;
 
   return (
     <div className="min-h-screen bg-canvas-light dark:bg-canvas-dark text-slate-900 dark:text-slate-100 pb-24">
@@ -218,10 +362,10 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
 
       {/* Lista de Repertorio */}
       <main className="max-w-3xl mx-auto px-4 py-6 sm:py-8">
-        <div className="flex items-end justify-between gap-4 mb-6">
+        <div className="flex items-end justify-between gap-4 mb-5">
           <div>
             <p className="text-xs font-bold uppercase tracking-wider text-accent mb-1">
-              Obras activas
+              Obras del coro
             </p>
             <h2 className="text-2xl font-extrabold tracking-tight">Repertorio</h2>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-0.5">
@@ -231,10 +375,7 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
 
           {membresia.rol === 'director' && (
             <button
-              onClick={() => {
-                setShowModal(true);
-                setErrorMsg(null);
-              }}
+              onClick={openCreateModal}
               className="hidden sm:inline-flex px-4 py-2.5 rounded-xl bg-accent hover:bg-amber-400 text-slate-950 text-xs font-bold shadow-md shadow-amber-500/20 items-center gap-1.5 transition"
             >
               <Plus className="w-4 h-4" /> Subir obra
@@ -242,25 +383,59 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
           )}
         </div>
 
+        {/* Filtros por estado */}
+        <div className="flex items-center gap-1.5 overflow-x-auto pb-2 mb-4">
+          {[
+            { id: 'activas' as const, label: 'Activas' },
+            { id: 'estudio' as const, label: 'En estudio' },
+            { id: 'ensamble' as const, label: 'Ensamble' },
+            {
+              id: 'archivada' as const,
+              label: countArchivadas > 0 ? `Archivo (${countArchivadas})` : 'Archivo',
+            },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              onClick={() => setFilterTab(tab.id)}
+              className={`px-3.5 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition flex items-center gap-1.5 ${
+                filterTab === tab.id
+                  ? 'bg-slate-900 dark:bg-white text-white dark:text-slate-950 shadow-xs'
+                  : 'bg-surface-light dark:bg-surface-dark border border-slate-200/80 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-accent/50'
+              }`}
+            >
+              {tab.id === 'archivada' && <Archive className="w-3.5 h-3.5" />}
+              {tab.label}
+            </button>
+          ))}
+        </div>
+
         {loading ? (
           <div className="flex justify-center py-20">
             <Loader2 className="w-8 h-8 animate-spin text-accent" />
           </div>
-        ) : obras.length === 0 ? (
+        ) : obrasFiltradas.length === 0 ? (
           <div className="text-center py-16 px-6 bg-surface-light dark:bg-surface-dark rounded-2xl border border-dashed border-slate-300 dark:border-white/15">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-amber-500/10 flex items-center justify-center mb-4">
-              <Music2 className="w-7 h-7 text-accent" />
+              {filterTab === 'archivada' ? (
+                <Archive className="w-7 h-7 text-slate-400" />
+              ) : (
+                <Music2 className="w-7 h-7 text-accent" />
+              )}
             </div>
-            <h3 className="font-bold text-lg">Repertorio vacío</h3>
+            <h3 className="font-bold text-lg">
+              {filterTab === 'archivada' ? 'Sin obras archivadas' : 'Sin obras en esta vista'}
+            </h3>
             <p className="text-sm text-slate-500 dark:text-slate-400 mt-1 max-w-sm mx-auto">
-              {membresia.rol === 'director'
-                ? 'Sube tu primera partitura (.mxl o .xml) exportada desde MuseScore.'
-                : 'Tu director aún no ha publicado obras en este espacio.'}
+              {filterTab === 'archivada'
+                ? 'Cuando termines un concierto, puedes archivar obras desde el botón Editar.'
+                : membresia.rol === 'director'
+                ? 'Sube una partitura (.mxl o .xml) exportada desde MuseScore para empezar.'
+                : 'Tu director aún no ha publicado obras aquí.'}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
-            {obras.map((obra) => (
+            {obrasFiltradas.map((obra) => (
               <div
                 key={obra.id}
                 className="group w-full p-4 sm:p-5 rounded-2xl bg-surface-light dark:bg-surface-dark border border-slate-200/80 dark:border-white/10 shadow-sm hover:border-accent/60 hover:shadow-md transition flex items-center justify-between gap-3"
@@ -273,7 +448,11 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                     <h3 className="font-bold text-base sm:text-lg tracking-tight truncate group-hover:text-accent transition">
                       {obra.titulo}
                     </h3>
-                    <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-amber-500/15 text-amber-700 dark:text-amber-300 ring-1 ring-amber-500/20">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-[11px] font-bold ${getEstadoBadgeClass(
+                        obra.estado?.codigo
+                      )}`}
+                    >
                       {obra.estado?.etiqueta || 'En estudio'}
                     </span>
                   </div>
@@ -297,15 +476,31 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                   </div>
                 </button>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex items-center gap-1 shrink-0">
                   {membresia.rol === 'director' && (
-                    <button
-                      onClick={() => setAnalyticsObra(obra)}
-                      className="p-2.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition"
-                      title="Ver tiempos y afinación del coro"
-                    >
-                      <BarChart3 className="w-4 h-4" />
-                    </button>
+                    <>
+                      <button
+                        onClick={() => setAnalyticsObra(obra)}
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition"
+                        title="Ver tiempos y afinación del coro"
+                      >
+                        <BarChart3 className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => openEditModal(obra)}
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-accent/15 hover:text-accent transition"
+                        title="Editar obra, estado o subir nueva versión"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() => setDeletingObra(obra)}
+                        className="p-2 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-rose-500/15 hover:text-rose-500 transition"
+                        title="Eliminar obra"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </>
                   )}
                   <button
                     onClick={() => onSelectObra?.(obra)}
@@ -324,10 +519,7 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
       {/* Botón flotante + en móvil (Solo Director) */}
       {membresia.rol === 'director' && (
         <button
-          onClick={() => {
-            setShowModal(true);
-            setErrorMsg(null);
-          }}
+          onClick={openCreateModal}
           className="sm:hidden fixed bottom-6 right-6 w-14 h-14 rounded-2xl bg-accent hover:bg-amber-400 text-slate-950 shadow-xl shadow-amber-500/30 flex items-center justify-center transition"
           aria-label="Subir nueva obra"
         >
@@ -335,15 +527,19 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
         </button>
       )}
 
-      {/* Modal de Subida de Obra */}
+      {/* Modal Crear / Editar Obra */}
       {showModal && (
         <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
           <div className="w-full max-w-md bg-surface-light dark:bg-surface-dark rounded-2xl p-6 shadow-2xl border border-slate-200/80 dark:border-white/10 my-8">
             <div className="flex items-center justify-between mb-4">
               <div>
-                <h2 className="text-lg font-extrabold tracking-tight">Nueva Obra</h2>
+                <h2 className="text-lg font-extrabold tracking-tight">
+                  {editingObra ? 'Editar Obra' : 'Nueva Obra'}
+                </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Exporta desde MuseScore en formato MusicXML
+                  {editingObra
+                    ? `Versión actual: v${editingObra.version}`
+                    : 'Exporta desde MuseScore en formato MusicXML'}
                 </p>
               </div>
               <button
@@ -360,15 +556,21 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
               </div>
             )}
 
-            <form onSubmit={handleSubirObra} className="space-y-4">
+            <form onSubmit={handleGuardarObra} className="space-y-4">
               <div>
                 <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Partitura de MuseScore (.mxl o .xml) *
+                  {editingObra
+                    ? 'Reemplazar partitura (.mxl / .xml) — Opcional'
+                    : 'Partitura de MuseScore (.mxl o .xml) *'}
                 </label>
-                <label className="flex flex-col items-center justify-center w-full p-5 border-2 border-dashed border-slate-200 dark:border-white/15 rounded-2xl cursor-pointer hover:border-accent/60 hover:bg-amber-500/[0.03] transition text-center">
-                  <Upload className="w-6 h-6 text-accent mb-2" />
+                <label className="flex flex-col items-center justify-center w-full p-4 border-2 border-dashed border-slate-200 dark:border-white/15 rounded-2xl cursor-pointer hover:border-accent/60 hover:bg-amber-500/[0.03] transition text-center">
+                  <Upload className="w-5 h-5 text-accent mb-1.5" />
                   <span className="text-xs font-bold">
-                    {archivo ? archivo.name : 'Seleccionar archivo .mxl / .xml'}
+                    {archivo
+                      ? archivo.name
+                      : editingObra
+                      ? 'Subir nueva versión (incrementará a v' + (editingObra.version + 1) + ')'
+                      : 'Seleccionar archivo .mxl / .xml'}
                   </span>
                   <span className="text-[11px] text-slate-500 mt-0.5">Máximo 5 MB</span>
                   <input
@@ -393,17 +595,36 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                 />
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                  Compositor / Arreglista
-                </label>
-                <input
-                  type="text"
-                  value={compositor}
-                  onChange={(e) => setCompositor(e.target.value)}
-                  placeholder="Ej. W. A. Mozart"
-                  className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm focus:ring-2 focus:ring-accent focus:border-accent focus:outline-none"
-                />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Compositor
+                  </label>
+                  <input
+                    type="text"
+                    value={compositor}
+                    onChange={(e) => setCompositor(e.target.value)}
+                    placeholder="Ej. W. A. Mozart"
+                    className="w-full px-3.5 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/5 text-sm focus:ring-2 focus:ring-accent focus:border-accent focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    Estado
+                  </label>
+                  <select
+                    value={estadoId}
+                    onChange={(e) => setEstadoId(Number(e.target.value))}
+                    className="w-full px-3 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-surface-dark text-sm focus:ring-2 focus:ring-accent focus:border-accent focus:outline-none"
+                  >
+                    {estados.map((est) => (
+                      <option key={est.id} value={est.id}>
+                        {est.etiqueta}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
 
               <div>
@@ -445,10 +666,50 @@ export const RepertoirePage: React.FC<RepertoirePageProps> = ({
                   className="flex-1 py-2.5 rounded-xl bg-accent hover:bg-amber-400 text-slate-950 font-bold text-xs flex items-center justify-center gap-2 shadow-sm disabled:opacity-60 transition"
                 >
                   {submitting && <Loader2 className="w-4 h-4 animate-spin" />}
-                  Publicar Obra
+                  {editingObra ? 'Guardar cambios' : 'Publicar Obra'}
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Confirmación de Eliminación */}
+      {deletingObra && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-surface-light dark:bg-surface-dark rounded-2xl p-6 shadow-2xl border border-slate-200/80 dark:border-white/10 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/15 text-rose-500 flex items-center justify-center shrink-0">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="font-bold text-base">Eliminar obra</h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                  ¿Seguro que deseas eliminar <strong>{deletingObra.titulo}</strong>? Se borrará la
+                  partitura y el historial de ensayo de esta pieza.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={() => setDeletingObra(null)}
+                className="flex-1 py-2.5 rounded-xl border border-slate-200 dark:border-white/10 font-semibold text-xs hover:bg-slate-100 dark:hover:bg-white/5 transition"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isDeleting}
+                onClick={handleConfirmDelete}
+                className="flex-1 py-2.5 rounded-xl bg-rose-500 hover:bg-rose-600 text-white font-bold text-xs flex items-center justify-center gap-2 disabled:opacity-60 transition"
+              >
+                {isDeleting && <Loader2 className="w-4 h-4 animate-spin" />}
+                Sí, eliminar
+              </button>
+            </div>
           </div>
         </div>
       )}

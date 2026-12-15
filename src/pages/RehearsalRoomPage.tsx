@@ -18,6 +18,8 @@ import {
   Play,
   Pause,
   RotateCcw,
+  SkipBack,
+  SkipForward,
   Volume2,
   VolumeX,
   Users,
@@ -90,6 +92,9 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
   const engineRef = useRef<ChoirAudioEngine | null>(null);
   const osmdContainerRef = useRef<HTMLDivElement | null>(null);
   const osmdInstanceRef = useRef<OpenSheetMusicDisplay | null>(null);
+  const osmdReadyRef = useRef<boolean>(false);
+  const osmdCursorBeatsRef = useRef<number[]>([]);
+  const osmdCursorIndexRef = useRef<number>(0);
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const playStartTimeRef = useRef<number | null>(null);
   const pitchDetectorRef = useRef<VocalPitchDetector | null>(null);
@@ -178,28 +183,112 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     };
   }, [obra.id, obra.ruta_musicxml, membresia.id, membresia.cuerda.codigo]);
 
-  // 2. Renderizar partitura OSMD
+  // Sincronizar el cursor de OSMD usando el mapa exacto de pasos
+  const syncOsmdCursorToBeat = (targetBeat: number) => {
+    const osmd = osmdInstanceRef.current;
+    const beats = osmdCursorBeatsRef.current;
+    if (!osmd || !osmdReadyRef.current || !osmd.cursor || beats.length === 0) return;
+
+    try {
+      let desiredIndex = 0;
+      for (let i = 0; i < beats.length; i++) {
+        if (beats[i] <= targetBeat + 0.03) {
+          desiredIndex = i;
+        } else {
+          break;
+        }
+      }
+
+      if (desiredIndex === osmdCursorIndexRef.current) return;
+
+      const cursor = osmd.cursor;
+      let currentIdx = osmdCursorIndexRef.current;
+
+      if (desiredIndex < currentIdx) {
+        cursor.reset();
+        currentIdx = 0;
+      }
+
+      while (currentIdx < desiredIndex && !cursor.iterator.EndReached) {
+        cursor.iterator.moveToNext();
+        currentIdx++;
+      }
+
+      cursor.update();
+      osmdCursorIndexRef.current = currentIdx;
+    } catch {
+      // Ignorar si OSMD está re-renderizando
+    }
+  };
+
+  // 2. Renderizar partitura OSMD y mapear posiciones del cursor
   useEffect(() => {
     if (viewMode !== 'sheet' || !score || !osmdContainerRef.current) return;
+    let cancelled = false;
+    osmdReadyRef.current = false;
+    osmdCursorBeatsRef.current = [];
+    osmdCursorIndexRef.current = 0;
 
     const renderSheet = async () => {
       try {
-        if (!osmdInstanceRef.current) {
-          osmdInstanceRef.current = new OpenSheetMusicDisplay(osmdContainerRef.current!, {
-            autoResize: true,
-            drawTitle: false,
-            drawComposer: false,
-          });
+        const container = osmdContainerRef.current!;
+        container.innerHTML = '';
+
+        const osmd = new OpenSheetMusicDisplay(container, {
+          autoResize: true,
+          drawTitle: false,
+          drawComposer: false,
+          followCursor: true,
+          cursorsOptions: [
+            {
+              type: 0,
+              color: '#F59E0B',
+              alpha: 0.45,
+              follow: true,
+            },
+          ],
+        });
+
+        osmdInstanceRef.current = osmd;
+        await osmd.load(score.xmlString);
+        if (cancelled) return;
+
+        osmd.render();
+        osmd.cursor.reset();
+
+        const beats: number[] = [];
+        const iter = osmd.cursor.iterator;
+        while (!iter.EndReached && beats.length < 5000) {
+          beats.push(iter.currentTimeStamp ? iter.currentTimeStamp.RealValue * 4 : 0);
+          iter.moveToNext();
         }
-        await osmdInstanceRef.current.load(score.xmlString);
-        osmdInstanceRef.current.render();
+        osmdCursorBeatsRef.current = beats;
+
+        osmd.cursor.reset();
+        osmd.cursor.show();
+        osmdCursorIndexRef.current = 0;
+        osmdReadyRef.current = true;
+
+        syncOsmdCursorToBeat(currentBeatRef.current);
       } catch (e) {
         console.error('Error renderizando partitura:', e);
       }
     };
 
     renderSheet();
+
+    return () => {
+      cancelled = true;
+      osmdReadyRef.current = false;
+      osmdInstanceRef.current = null;
+    };
   }, [viewMode, score]);
+
+  // 2b. Sincronizar cursor de OSMD en vivo
+  useEffect(() => {
+    if (viewMode !== 'sheet' || !osmdReadyRef.current) return;
+    syncOsmdCursorToBeat(currentBeat);
+  }, [currentBeat, viewMode]);
 
   // 3. Screen Wake Lock
   useEffect(() => {
@@ -556,6 +645,21 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
     iniciarEscuchaYRepite(nextStart, nextEnd);
   };
 
+  // Compás actual y navegación -1 / +1 compás
+  const currentMeasure =
+    score?.measureBounds.find(
+      (b) => currentBeat >= b.startBeat - 0.01 && currentBeat < b.endBeat
+    )?.measure ?? (score && currentBeat >= score.totalBeats - 0.1 ? score.totalMeasures : 1);
+
+  const handleStepMeasure = (delta: number) => {
+    if (!score || !engineRef.current) return;
+    const targetMeasure = Math.max(1, Math.min(score.totalMeasures, currentMeasure + delta));
+    const bound = score.measureBounds[targetMeasure - 1];
+    if (bound) {
+      engineRef.current.seek(bound.startBeat);
+    }
+  };
+
   const progressPct = score && score.totalBeats > 0 ? (currentBeat / score.totalBeats) * 100 : 0;
   const isCoachActive = coachPhase === 'listening' || coachPhase === 'singing';
 
@@ -769,7 +873,8 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                   title="Deja la voz guía muy bajita mientras cantas (recomendado solo con audífonos)"
                 >
                   <Headphones className="w-3.5 h-3.5" />
-                  Guía audífonos: <span className="font-mono">{guideWithHeadphones ? 'ON' : 'OFF'}</span>
+                  Guía audífonos:{' '}
+                  <span className="font-mono">{guideWithHeadphones ? 'ON' : 'OFF'}</span>
                 </button>
 
                 <div className="flex items-center gap-1.5">
@@ -865,7 +970,9 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                   className="w-full"
                 />
                 <div className="flex justify-between text-[11px] font-mono text-slate-500 dark:text-slate-400">
-                  <span>BEAT {Math.floor(currentBeat)}</span>
+                  <span>
+                    COMPÁS {currentMeasure} / {score.totalMeasures}
+                  </span>
                   <span>{Math.round(progressPct)}%</span>
                 </div>
               </div>
@@ -883,6 +990,15 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                   </button>
 
                   <button
+                    onClick={() => handleStepMeasure(-1)}
+                    disabled={isCoachActive}
+                    className="p-2.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200/70 dark:hover:bg-white/10 transition disabled:opacity-40"
+                    title="Compás anterior"
+                  >
+                    <SkipBack className="w-4 h-4" />
+                  </button>
+
+                  <button
                     onClick={handleTogglePlay}
                     disabled={isCoachActive}
                     className="px-6 py-2.5 rounded-full bg-slate-900 dark:bg-white hover:opacity-90 text-white dark:text-slate-950 text-sm font-bold shadow-md flex items-center gap-2 transition disabled:opacity-40"
@@ -893,6 +1009,15 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                       <Play className="w-4 h-4 fill-current" />
                     )}
                     {isPlaying && !isCoachActive ? 'Pausar' : 'Ensayar'}
+                  </button>
+
+                  <button
+                    onClick={() => handleStepMeasure(1)}
+                    disabled={isCoachActive}
+                    className="p-2.5 rounded-xl bg-slate-100 dark:bg-white/5 hover:bg-slate-200/70 dark:hover:bg-white/10 transition disabled:opacity-40"
+                    title="Siguiente compás"
+                  >
+                    <SkipForward className="w-4 h-4" />
                   </button>
 
                   <button
@@ -1038,7 +1163,11 @@ export const RehearsalRoomPage: React.FC<RehearsalRoomPageProps> = ({
                         className="p-1 text-slate-400 hover:text-accent transition shrink-0"
                         aria-label="Silenciar o activar cuerda"
                       >
-                        {vol > 0 ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4 opacity-50" />}
+                        {vol > 0 ? (
+                          <Volume2 className="w-4 h-4" />
+                        ) : (
+                          <VolumeX className="w-4 h-4 opacity-50" />
+                        )}
                       </button>
 
                       <input
